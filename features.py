@@ -8,9 +8,9 @@ from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineProfileBuilder
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication, QDialog, QLabel, QPushButton, QCheckBox, QComboBox, QLineEdit,
-    QListWidget, QListWidgetItem, QMessageBox, QFileDialog, QInputDialog
+    QListWidget, QListWidgetItem, QMessageBox, QFileDialog, QWidget
 )
-from ui import SHARED, box, icon, MINT
+from ui import SHARED, box, icon, MINT, tool, ResultRow
 
 ENGINES = json.loads((SHARED / "search.json").read_text())
 
@@ -22,15 +22,53 @@ def address_only(url):
     return ""
 
 
+class PanelTitle(QLabel):
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.window().windowHandle().startSystemMove()
+
+
 def panel(parent, title, width=500):
-    dialog = QDialog(parent)
+    dialog = QDialog(parent, Qt.Dialog | Qt.FramelessWindowHint)
+    dialog.setObjectName("panel")
+    dialog.setAttribute(Qt.WA_TranslucentBackground)
     dialog.setWindowTitle("rav   /   " + title)
     dialog.setMinimumWidth(width)
-    layout = box(dialog, gap=12, margins=(22,20,22,20))
-    heading = QLabel(title)
-    heading.setStyleSheet("font:600 21px 'Segoe UI';color:#92f4da")
-    layout.addWidget(heading)
+    dialog.finished.connect(dialog.deleteLater)
+    card = QWidget(objectName="surface")
+    box(dialog).addWidget(card)
+    layout = box(card, gap=12, margins=(20,16,20,20))
+    header = box(horizontal=True, gap=11)
+    logo = QLabel()
+    logo.setPixmap(icon("mark").pixmap(25,25))
+    header.addWidget(logo)
+    heading = PanelTitle(title)
+    heading.setStyleSheet("font:600 19px 'Segoe UI';color:#f0f7ff")
+    header.addWidget(heading, 1)
+    tool(header, "close", "Dismiss", dialog.reject, 17)
+    layout.addLayout(header)
     return dialog, layout
+
+
+def primary(text, action):
+    return QPushButton(text, objectName="primary", clicked=action, autoDefault=False)
+
+
+def prompt_text(parent, title, label, text=""):
+    dialog, layout = panel(parent, title)
+    layout.addWidget(description(label))
+    field = QLineEdit(text)
+    field.selectAll()
+    field.returnPressed.connect(dialog.accept)
+    layout.addWidget(field)
+    row = box(horizontal=True, gap=8)
+    row.addStretch()
+    row.addWidget(QPushButton("Cancel", clicked=dialog.reject, autoDefault=False))
+    row.addWidget(primary("Save", dialog.accept))
+    layout.addLayout(row)
+    field.setFocus()
+    accepted = dialog.exec() == QDialog.Accepted
+    return field.text(), accepted
 
 
 def description(text):
@@ -43,13 +81,16 @@ def description(text):
 
 
 def confirm(parent, title, text):
-    prompt = QMessageBox(parent)
-    prompt.setWindowTitle("rav   /   " + title)
-    prompt.setTextFormat(Qt.PlainText)
-    prompt.setText(text)
-    prompt.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-    prompt.setDefaultButton(QMessageBox.No)
-    return prompt.exec() == QMessageBox.Yes
+    dialog, layout = panel(parent, title)
+    layout.addWidget(description(text))
+    row = box(horizontal=True, gap=8)
+    row.addStretch()
+    cancel = QPushButton("Cancel", clicked=dialog.reject, default=True)
+    row.addWidget(cancel)
+    row.addWidget(primary("Allow" if title == "Site permission" else "Confirm", dialog.accept))
+    layout.addLayout(row)
+    cancel.setFocus()
+    return dialog.exec() == QDialog.Accepted
 
 
 class Features:
@@ -124,11 +165,8 @@ class Features:
         self.snapshot_timer.stop()
         self.checkpoint()
         self.ready = False
-        for pane in self.panes:
-            for i in range(pane.pages.count()):
-                tab = pane.pages.widget(i)
-                tab.web.stop()
-                tab.web.deleteLater()
+        for _, _, tab in self.all_tabs():
+            tab.dispose()
         self.profile.deleteLater()
         super().closeEvent(event)
 
@@ -142,7 +180,7 @@ class Features:
                 tab = pane.tabs.tabData(i)
                 url = address_only(tab.url())
                 tabs.append({"url": url, "title": tab.label()[:100] if url else "New tab",
-                             "group": tab.group, "pinned": tab.pinned, "muted": tab.web.page().isAudioMuted()})
+                             "group": tab.group, "pinned": tab.pinned, "muted": tab.muted})
             state["panes"].append({"index": pane.tabs.currentIndex(), "tabs": tabs})
         return state
 
@@ -154,7 +192,7 @@ class Features:
             if not startup and not state["split"] and index and not any(r["url"] for r in rows):
                 continue
             reuse = startup or (pane.tabs.count() == 1 and not pane.tab().url()
-                                and pane.view().url().isEmpty() and not pane.tab().pinned)
+                                and (not pane.tab()._web or pane.view().url().isEmpty()) and not pane.tab().pinned)
             offset = 0 if reuse else pane.tabs.count()
             for i, row in enumerate(rows):
                 tab = pane.tab() if reuse and i == 0 else pane.add(background=True)
@@ -162,7 +200,7 @@ class Features:
                 tab.pending_title = row["title"]
                 tab.group = row.get("group", "")
                 tab.pinned = row["pinned"]
-                tab.web.page().setAudioMuted(row["muted"])
+                tab.mute(row["muted"])
                 pane.update_tab(tab)
             pane.tabs.setCurrentIndex(offset + group["index"])
             if not index or state["split"]:
@@ -179,7 +217,7 @@ class Features:
     def save_workspace(self):
         if self.private:
             return
-        name, ok = QInputDialog.getText(self, "rav   /   Save workspace",
+        name, ok = prompt_text(self, "Save workspace",
             "Name this set of tabs and panes. Addresses and titles are saved locally.")
         name = name.strip()
         if not ok or not name:
@@ -226,43 +264,55 @@ class Features:
         row.addWidget(QPushButton("Save current tabs", clicked=save))
         row.addStretch()
         row.addWidget(QPushButton("Delete", clicked=lambda: action(True)))
-        row.addWidget(QPushButton("Open", clicked=lambda: action()))
+        row.addWidget(primary("Open", lambda: action()))
         dialog.exec()
 
     def jump(self, term=""):
         self.exit_media()
-        dialog, layout = panel(self, "Jump to a tab or page", 590)
+        dialog, layout = panel(self, "Tab search", 620)
         search = QLineEdit(placeholderText="Search tabs, groups, bookmarks and session history")
+        search.setObjectName("filter")
+        search.addAction(icon("search", MINT), QLineEdit.LeadingPosition)
         if isinstance(term, str):
             search.setText(term)
         layout.addWidget(search)
         results = QListWidget()
-        results.setMinimumHeight(315)
+        results.setItemDelegate(ResultRow(results))
+        results.setMinimumHeight(316)
+        results.setMouseTracking(True)
+        results.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         layout.addWidget(results)
+        footer = description("")
+        layout.addWidget(footer)
         choices = []
         def populate():
             choices.clear()
             results.clear()
             needle = search.text().strip().casefold()
             seen = set()
-            def match(kind, title, url, tab=None):
+            def match(kind, title, url, tab=None, index=None):
                 if needle not in (title + " " + url).casefold() or (not tab and url in seen):
                     return
-                item = QListWidgetItem(icon("tabs" if tab else "book" if kind == "Bookmark" else "history"),
-                                       f"{kind}    ·    {title[:62]}\n{url[:110]}")
+                glyph = (tab.pane.tabs.tabIcon(index) if tab
+                         else icon("book" if kind == "Bookmark" else "history", MINT))
+                item = QListWidgetItem(glyph, f"{title[:120]}\n{url or 'rav'}")
+                item.setData(Qt.UserRole+1, kind)
+                item.setToolTip(url or title)
                 results.addItem(item)
                 choices.append((tab, url))
                 seen.add(url)
-            for pane, _, tab in self.all_tabs():
+            for pane, index, tab in self.all_tabs():
                 title = f"{tab.group}  /  {tab.label()}" if tab.group else tab.label()
-                match("Left" if pane is self.panes[0] else "Right", title, tab.url(), tab)
+                match("Left" if pane is self.panes[0] else "Right", title, tab.url(), tab, index)
             for kind, data in [("Bookmark", self.bookmarks), ("History", self.history)]:
                 for url, title in reversed(data.items()):
                     match(kind, title, url)
             results.setCurrentRow(0)
+            footer.setText(f"{len(choices)} results     ·     ↑ ↓  Move     ·     Enter  Open     ·     Esc  Close"
+                           if choices else "No matches. Try a page title, group or address.")
         def choose():
             i = results.currentRow()
-            if i < 0:
+            if i < 0 or not dialog.isVisible():
                 return
             tab, url = choices[i]
             dialog.accept()
@@ -282,6 +332,7 @@ class Features:
             QShortcut(QKeySequence(key), dialog, activated=lambda d=direction: step(d))
         search.textChanged.connect(populate)
         search.returnPressed.connect(choose)
+        results.itemClicked.connect(choose)
         results.itemActivated.connect(choose)
         populate()
         search.setFocus()
@@ -304,7 +355,7 @@ class Features:
             layout.addWidget(check)
         layout.addWidget(description("Site storage changes take effect after restart. Turning it off leaves the existing profile on disk. Restore saves addresses and titles locally. Turning restore off removes the automatic snapshot."))
         layout.addWidget(QPushButton("Clear cookies, cache and session lists…", clicked=self.clear_data))
-        layout.addWidget(QPushButton("Save changes", clicked=dialog.accept))
+        layout.addWidget(primary("Save changes", dialog.accept))
         if dialog.exec() != QDialog.Accepted:
             return
         self.engine = engine.currentText()
