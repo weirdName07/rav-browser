@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 from features import Features, ENGINES, address_only, confirm, panel, description
 from bookmarks import read_bookmarks, write_bookmarks
+from window_frame import WindowFrame
 from ui import Home, box, icon, tool, Address, STYLE, ROOT, SHARED, DEFAULTS, MINT, WHITE
 
 BLOCKED = set((SHARED / "blocked.txt").read_text().split())
@@ -201,7 +202,12 @@ class Pane(QWidget):
         self.setMinimumWidth(340)
         layout = box(self)
         self.header = QWidget()
-        strip = box(self.header, True, gap=2, margins=(6,4,6,4))
+        caption = box(self.header, True)
+        self.strip = strip = box(horizontal=True, gap=2, margins=(7,4,6,4))
+        caption.addLayout(strip, 1)
+        self.header.setProperty("captionDrag", True)
+        self.inline = False
+        self.in_split = False
         layout.addWidget(self.header)
         if browser.private:
             badge = QLabel("Private")
@@ -222,11 +228,13 @@ class Pane(QWidget):
         self.tabs.tabMoved.connect(self.sync_list)
         self.tabs.tabMoved.connect(browser.schedule)
         strip.addWidget(self.tabs)
-        tool(strip, "plus", "New tab   Ctrl+T", self.add)
+        self.new_tab_button = tool(strip, "plus", "New tab   Ctrl+T", self.add)
+        strip.addSpacing(36)
         strip.addStretch()
         self.jump_button = tool(strip, "search", "Search tabs and saved pages   Ctrl+Shift+A", browser.jump, 17)
+        self.workspace_button = None
         if not browser.private:
-            tool(strip, "tabs", "Workspaces   Ctrl+Shift+S", browser.workspace_dialog, 17)
+            self.workspace_button = tool(strip, "tabs", "Workspaces   Ctrl+Shift+S", browser.workspace_dialog, 17)
         self.split_button = tool(strip, "split", "Toggle split view", browser.split)
         tool(strip, "menu", "rav menu", self.menu)
         self.toolbar = toolbar = QWidget(objectName="toolbar")
@@ -262,7 +270,7 @@ class Pane(QWidget):
         layout.addWidget(self.progress)
         content = box(horizontal=True)
         layout.addLayout(content, 1)
-        self.side = QListWidget()
+        self.side = QListWidget(objectName="sideTabs")
         self.side.setFixedWidth(180)
         self.side.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.side.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -284,7 +292,26 @@ class Pane(QWidget):
         self.add()
         self.orientation()
 
+    def arrange_header(self):
+        # With tabs on the left, the address bar fits directly into the title row.
+        inline = self.browser.vertical and not self.in_split and self.width() >= 850
+        if inline != self.inline:
+            self.inline = inline
+            if inline:
+                index = self.strip.indexOf(self.new_tab_button) + 1
+                self.strip.insertWidget(index, self.toolbar, 10)
+            else:
+                self.layout().insertWidget(1, self.toolbar)
+            self.toolbar.setObjectName("integratedNav" if inline else "toolbar")
+            self.toolbar.style().unpolish(self.toolbar)
+            self.toolbar.style().polish(self.toolbar)
+            self.toolbar.setVisible(not self.browser.media_tab)
+        self.jump_button.setVisible(self.width() >= 535)
+        if self.workspace_button:
+            self.workspace_button.setVisible(self.width() >= 580)
+
     def resizeEvent(self, event):
+        self.arrange_header()
         wide = self.width() > 530
         self.home_button.setVisible(wide)
         self.download_button.setVisible(wide)
@@ -364,6 +391,7 @@ class Pane(QWidget):
         vertical = self.browser.vertical
         self.side.setVisible(vertical)
         self.tabs.setVisible(not vertical)
+        self.arrange_header()
         self.side_button.setIcon(icon("side", MINT if vertical else WHITE))
         self.sync_list()
 
@@ -618,7 +646,7 @@ class Pane(QWidget):
         m.exec(self.cursor().pos())
 
 
-class Browser(Features, QWidget):
+class Browser(Features, WindowFrame):
     def __init__(self, settings=None, private=False, profile_path=None):
         super().__init__(objectName="shell")
         self.setWindowTitle("rav")
@@ -647,6 +675,7 @@ class Browser(Features, QWidget):
         for pane in self.panes:
             self.splitter.addWidget(pane)
         self.panes[1].hide()
+        self.attach_controls(self.panes[0].header)
         self.active = self.panes[0]
         self.active.location()
         QApplication.instance().focusChanged.connect(self.focus_changed)
@@ -739,7 +768,7 @@ class Browser(Features, QWidget):
         elif self.media_tab:
             self.exit_media()
         elif self.isFullScreen():
-            self.showNormal()
+            self.fullscreen()
         else:
             pane.refresh(True)
             pane.view().stop()
@@ -747,8 +776,11 @@ class Browser(Features, QWidget):
     def fullscreen(self):
         if self.media_tab:
             self.exit_media()
+        elif self.isFullScreen():
+            self.setWindowState(getattr(self, "before_fullscreen", Qt.WindowNoState))
         else:
-            self.showNormal() if self.isFullScreen() else self.showFullScreen()
+            self.before_fullscreen = self.windowState()
+            self.showFullScreen()
 
     def focus_changed(self, old, new):
         for pane in self.panes:
@@ -766,6 +798,10 @@ class Browser(Features, QWidget):
         self.exit_media()
         right = self.panes[1]
         opening = right.isHidden()
+        for pane in self.panes:
+            pane.in_split = opening
+            pane.arrange_header()
+        self.attach_controls(right.header if opening else self.panes[0].header)
         right.setVisible(opening)
         if opening:
             self.splitter.setSizes([1,1])

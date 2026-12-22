@@ -223,6 +223,7 @@ QTabBar::close-button {image:url(shared/close.svg);width:14px;height:14px;border
 QTabBar::close-button:hover {background:#5a6881}
 QListWidget {background:#141c29;border:none;outline:none;padding:4px}
 QListWidget::item {padding:9px;border-radius:8px;margin:1px}
+QListWidget#sideTabs::item {padding:0 4px 0 9px}
 QListWidget::item:hover {background:#243045}
 QListWidget::item:selected, QMenu::item:selected {background:#31445b; color:white}
 QMenu {background:#1b2332;border:1px solid #344158; padding:6px}
