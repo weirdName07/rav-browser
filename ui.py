@@ -99,6 +99,7 @@ class Home(QWidget):
         self.search.setMaximumWidth(630)
         self.search.setMinimumWidth(50)
         self.search.setFixedHeight(56)
+        self.search.setTextMargins(4, 0, 4, 0)
         self.search.setPlaceholderText("Search the web or enter a URL")
         self.search.addAction(icon("search", "#405471"), QLineEdit.LeadingPosition)
         self.search.addAction(icon("forward", "#334868"), QLineEdit.TrailingPosition).triggered.connect(self.go)
@@ -177,7 +178,7 @@ class Home(QWidget):
         menu = QMenu(self)
         menu.addAction("Solid background" if self.browser.scenic else "Aurora background", self.browser.toggle_scene)
         menu.addAction("Reset shortcuts", self.browser.reset_sites)
-        menu.exec(self.sender().mapToGlobal(self.sender().rect().topLeft()))
+        menu.exec(self.cursor().pos())
 
     def fit(self):
         capacity = max(0, (self.width()-32)//84 - 1)
@@ -208,6 +209,7 @@ QToolButton {background:transparent; border:none; border-radius:9px}
 QToolButton:hover, QToolButton:checked {background:#323e54}
 QToolButton:pressed {background:#41526a}
 QToolButton#tile, QToolButton#edit {background:rgba(12,26,52,180);border:1px solid rgba(215,242,255,45);border-radius:17px;color:white;font:500 12px 'Segoe UI'}
+QToolButton#tile {padding:9px 0 4px 0}
 QToolButton#tile:hover, QToolButton#edit:hover {background:#263e63; border-color:#9cecdf}
 QLineEdit {background:#101622; border:1px solid #303d52; border-radius:18px; padding:0 9px; min-height:34px;selection-background-color:#355f83}
 QLineEdit:focus {border-color:#75ddcf}

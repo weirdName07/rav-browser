@@ -1,6 +1,8 @@
 import os
 import tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["QT_QUICK_BACKEND"] = "software"
+os.environ["QT_OPENGL"] = "software"
 from browser import QApplication, Browser, blocked, destination, QWebEngineProfile
 from PySide6.QtCore import QTimer, QEventLoop, QSettings, QUrl
 
@@ -20,6 +22,7 @@ window = Browser(settings)
 window.show()
 app.processEvents()
 window.grab().save("preview.png")
+assert not window.windowIcon().isNull()
 assert QWebEngineProfile.defaultProfile().isOffTheRecord()
 pane = window.active
 first = pane.tab()
@@ -35,6 +38,16 @@ window.split()
 assert window.active == pane
 window.rotate()
 assert pane.side.isVisible()
+pane.add()
+app.processEvents()
+assert pane.side.count() == 2
+from PySide6.QtWidgets import QToolButton
+pane.side.itemWidget(pane.side.item(1)).findChild(QToolButton).click()
+assert pane.tabs.count() == 1 and pane.tab() == first
+window.split()
+app.processEvents()
+assert window.active == window.panes[1]
+window.split()
 window.rotate()
 window.remove_site(window.sites[0][1])
 assert len(window.sites) == 4
@@ -70,5 +83,54 @@ for marks in (True, False):
 pane.close_tab(0)
 assert pane.closed == ["https://example.test/"]
 assert pane.tabs.count() == 1
+# Exercise real navigation without contacting an external service.
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from PySide6.QtTest import QTest
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        try:
+            self.wfile.write(f"<title>rav</title><p>{self.path}</p>".encode())
+        except ConnectionError:
+            # Chromium may cancel a favicon fetch while switching pages.
+            if self.path != "/favicon.ico":
+                raise
+
+    def log_message(self, *args):
+        pass
+
+def wait_for(predicate):
+    for n in range(250):
+        if predicate():
+            return
+        QTest.qWait(40)
+    raise AssertionError("Page navigation timed out at " + pane.address.text())
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    pane.tab().home.search.setText(base+"/first")
+    pane.tab().home.search.returnPressed.emit()
+    wait_for(lambda: base+"/first" in window.history)
+    assert pane.address.text() == base+"/first"
+    pane.location()
+    pane.address.setText(base+"/second")
+    pane.address.returnPressed.emit()
+    wait_for(lambda: base+"/second" in window.history)
+    pane.back()
+    wait_for(lambda: pane.address.text() == base+"/first" and not pane.view().page().isLoading())
+    pane.forward()
+    wait_for(lambda: pane.address.text() == base+"/second" and not pane.view().page().isLoading())
+    pane.close_tab(0)
+    pane.reopen()
+    wait_for(lambda: pane.tab().url() == base+"/second" and pane.tab().progress == 100)
+    server.shutdown()
 window.close()
+settings.sync()
+assert "example.test" in settings.value("bookmarks")
+assert settings.value("vertical", type=bool) is False
 print("rav desktop smoke test passed")

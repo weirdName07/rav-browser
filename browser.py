@@ -8,7 +8,7 @@ from PySide6.QtGui import QShortcut, QIcon, QColor
 from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineUrlRequestInterceptor, QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QTabBar, QSplitter, QStackedWidget, QListWidget, QListWidgetItem,
+    QApplication, QWidget, QLabel, QTabBar, QSplitter, QStackedWidget, QListWidget, QListWidgetItem,
     QMenu, QLineEdit, QProgressBar, QDialog, QPushButton, QInputDialog, QFileDialog, QMessageBox
 )
 from ui import Home, box, icon, tool, Address, STYLE, ROOT, SHARED, DEFAULTS, MINT, WHITE
@@ -178,7 +178,9 @@ class Pane(QWidget):
         wide = self.width() > 530
         self.home_button.setVisible(wide)
         self.download_button.setVisible(wide)
-        self.side.setFixedWidth(180 if wide else 110)
+        self.side.setFixedWidth(194 if wide else 126)
+        if self.browser.vertical:
+            self.sync_list()
 
     def tab(self):
         return self.pages.currentWidget()
@@ -218,6 +220,23 @@ class Pane(QWidget):
             item = QListWidgetItem(self.tabs.tabIcon(i), self.tabs.tabText(i).replace("&&", "&"))
             item.setToolTip(self.tabs.tabToolTip(i))
             self.side.addItem(item)
+            if self.browser.vertical:
+                item.setSizeHint(QSize(0, 38))
+                title = item.text()
+                item.setText("")
+                item.setIcon(QIcon())
+                row = QWidget()
+                controls = box(row, True)
+                symbol = QLabel()
+                symbol.setPixmap(self.tabs.tabIcon(i).pixmap(16,16))
+                controls.addWidget(symbol)
+                label = QLabel()
+                label.setTextFormat(Qt.PlainText)
+                label.setText(label.fontMetrics().elidedText(title, Qt.ElideRight, self.side.width()-92))
+                controls.setSpacing(6)
+                controls.addWidget(label, 1)
+                tool(controls, "close", "Close tab", lambda item=item: self.close_tab(self.side.row(item)), 15)
+                self.side.setItemWidget(item, row)
         self.side.setCurrentRow(self.tabs.currentIndex())
         self.side.blockSignals(False)
 
@@ -265,7 +284,8 @@ class Pane(QWidget):
         url = t.url()
         page = t.currentWidget() == t.web
         if force or not self.address.isModified() or not self.address.hasFocus():
-            self.address.setText(url)
+            if self.address.text() != url:
+                self.address.setText(url)
         self.indicator.setIcon(icon("lock" if url.startswith("https://") else "globe" if page else "search"))
         self.star.setVisible(url.startswith(("https://","http://")))
         self.star.setIcon(icon("star", MINT if url in self.browser.bookmarks else WHITE))
