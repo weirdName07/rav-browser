@@ -5,6 +5,7 @@ import android.webkit.WebView;
 /** A blank or restored background tab has no renderer until first navigation. */
 final class Tab {
     WebView web;
+    AdBlock adblock;
     int previewVersion;
     boolean home = true;
     String draft = "";

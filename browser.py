@@ -6,27 +6,17 @@ from urllib.parse import quote_plus
 
 from PySide6.QtCore import QObject, QPoint, Qt, QUrl, QSettings, QSize, QStandardPaths, QStringListModel, QTimer
 from PySide6.QtGui import QShortcut, QIcon, QColor, QDesktopServices
-from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineUrlRequestInterceptor, QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication, QWidget, QLabel, QTabBar, QSplitter, QStackedWidget, QListWidget, QListWidgetItem,
     QWidgetAction, QLineEdit, QCompleter, QProgressBar, QPushButton, QFileDialog, QMessageBox
 )
+from adblock import AdBlock, blocked
 from features import Features, ENGINES, address_only, confirm, panel, description, prompt_text, primary
 from bookmarks import read_bookmarks, write_bookmarks
 from window_frame import WindowFrame
-from ui import Home, box, icon, tool, Address, STYLE, ROOT, SHARED, DEFAULTS, MINT, WHITE, Menu, ResultRow, TabTrail
-
-BLOCKED = set((SHARED / "blocked.txt").read_text().split())
-
-
-def blocked(host):
-    host = host.lower().rstrip(".")
-    while host:
-        if host in BLOCKED:
-            return True
-        host = host.partition(".")[2]
-    return False
+from ui import Home, box, icon, tool, Address, STYLE, ROOT, DEFAULTS, MINT, WHITE, Menu, ResultRow, TabTrail
 
 
 def destination(text, engine="DuckDuckGo"):
@@ -38,12 +28,6 @@ def destination(text, engine="DuckDuckGo"):
         if url.isValid() and url.scheme() in ("http", "https") and url.host():
             return url
     return QUrl(ENGINES[engine] + quote_plus(text))
-
-
-class Filter(QWebEngineUrlRequestInterceptor):
-    def interceptRequest(self, request):
-        if blocked(request.requestUrl().host()):
-            request.block(True)
 
 
 class Tab(QObject):
@@ -86,6 +70,7 @@ class Tab(QObject):
         self.pane.pages.addWidget(web)
         web.settings().setAttribute(QWebEngineSettings.FullScreenSupportEnabled, True)
         page = web.page()
+        self.adblock = AdBlock(page)
         page.setAudioMuted(self._muted)
         page.setBackgroundColor(QColor("#101622"))
         page.fullScreenRequested.connect(self.fullscreen_request)
@@ -303,6 +288,8 @@ class Pane(QWidget):
         self.address.returnPressed.connect(lambda: self.tab().open(self.address.text()))
         self.indicator = self.address.addAction(icon("search"), QLineEdit.LeadingPosition)
         self.indicator.triggered.connect(self.info)
+        self.shield = self.address.addAction(icon("shield", MINT), QLineEdit.TrailingPosition)
+        self.shield.triggered.connect(self.ad_controls)
         self.star = self.address.addAction(icon("star"), QLineEdit.TrailingPosition)
         self.star.triggered.connect(self.bookmark)
         nav.addWidget(self.address, 1)
@@ -514,6 +501,11 @@ class Pane(QWidget):
             if self.address.text() != url:
                 self.address.setText(url)
         self.indicator.setIcon(icon("lock" if url.startswith("https://") else "globe" if page else "search"))
+        self.shield.setVisible(page and url.startswith(("https://", "http://")))
+        if page:
+            enabled = t.adblock.enabled
+            self.shield.setIcon(icon("shield" if enabled else "shieldoff", MINT if enabled else "#ffb489"))
+            self.shield.setToolTip("Ad blocking is " + ("on" if enabled else "paused") + " in this tab")
         self.star.setVisible(url.startswith(("https://","http://")))
         self.star.setIcon(icon("star", MINT if url in self.browser.bookmarks else WHITE))
         self.back_button.setEnabled(page)
@@ -563,6 +555,25 @@ class Pane(QWidget):
             self.view().stop()
         elif self.tab().url():
             self.view().reload()
+
+    def ad_controls(self):
+        tab = self.tab()
+        if tab.view is self.start:
+            return
+        blocker = tab.adblock
+        dialog, layout = panel(self, "Ad blocking", 430)
+        status = "On" if blocker.enabled else "Paused"
+        layout.addWidget(description(f"{status} in this tab    ·    {blocker.count} requests blocked"))
+        layout.addWidget(description(
+            "Filters known ads and trackers, hides ad slots and skips supported video ads. "
+            "The count includes network requests only. Changing this setting reloads the page "
+            "and applies until you close this tab."))
+        action = "Pause for this tab" if blocker.enabled else "Resume blocking"
+        layout.addWidget(primary(action, dialog.accept))
+        if dialog.exec() and self.tab() is tab and tab.view is not self.start:
+            blocker.toggle()
+            self.refresh()
+            tab.web.reload()
 
     def info(self):
         if not self.tab().url():
@@ -728,6 +739,7 @@ class Pane(QWidget):
         entry("download", "Downloads", self.browser.downloads_menu, "Ctrl+J")
         if page:
             m.addSeparator()
+            entry("shield" if self.tab().adblock.enabled else "shieldoff", "Ad blocking", self.ad_controls)
             entry("search", "Find on page", self.start_find, "Ctrl+F")
             entry("copy", "Copy address", lambda: QApplication.clipboard().setText(self.tab().url()))
             zoom = m.addMenu(icon("expand", MINT), f"Zoom    {self.view().zoomFactor():.0%}")
@@ -784,8 +796,6 @@ class Browser(Features, WindowFrame):
         QApplication.instance().focusChanged.connect(self.focus_changed)
         profile = self.profile
         self.splitter.splitterMoved.connect(self.schedule)
-        self.interceptor = Filter(profile)
-        profile.setUrlRequestInterceptor(self.interceptor)
         profile.downloadRequested.connect(self.download)
         shortcuts = {
             "Ctrl+Shift+N": self.new_private,

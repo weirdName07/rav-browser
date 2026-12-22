@@ -23,7 +23,7 @@ import java.util.*;
 
 public class Browser extends Activity {
     static final int NIGHT = 0xff111621, PANEL = 0xff202b3d, MINT = 0xff92f4da, CLOUD = 0xffe1e7f3;
-    final Set<String> blocked = new HashSet<>();
+    String adScript;
     final ArrayList<Tab> tabs = new ArrayList<>();
     final ArrayDeque<String> closed = new ArrayDeque<>();
     final LinkedHashMap<String,String> history = new LinkedHashMap<>();
@@ -100,7 +100,7 @@ public class Browser extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("rav", MODE_PRIVATE);
         try {
-            Collections.addAll(blocked, read("blocked.txt").trim().split("\\s+"));
+            adScript = read("adblock.js");
             engines = new JSONObject(read("search.json"));
             sites = new JSONArray(prefs.getString("sites", read("sites.json")));
             bookmarks = new JSONObject(prefs.getString("bookmarks", "{}"));
@@ -415,6 +415,7 @@ public class Browser extends Activity {
         WebView w = tab.web = new WebView(this);
         WebSettings settings = w.getSettings();
         settings.setJavaScriptEnabled(true);
+        tab.adblock = new AdBlock(w, adScript);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -430,17 +431,7 @@ public class Browser extends Activity {
                 return !"https".equalsIgnoreCase(req.getUrl().getScheme());
             }
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
-                String host = req.getUrl().getHost();
-                if (host == null) return null;
-                host = host.toLowerCase(Locale.ROOT);
-                while (!host.isEmpty()) {
-                    if (blocked.contains(host)) return new WebResourceResponse("text/plain","UTF-8",
-                        new ByteArrayInputStream(new byte[0]));
-                    int dot = host.indexOf('.');
-                    if (dot < 0) break;
-                    host = host.substring(dot+1);
-                }
-                return null;
+                return tab.adblock.intercept(req);
             }
             public void onPageStarted(WebView v,String url,Bitmap icon) {
                 files.cancel(v);
@@ -452,6 +443,7 @@ public class Browser extends Activity {
                 if (tab==current) refresh();
             }
             public void onPageFinished(WebView v,String url) {
+                tab.adblock.finished();
                 sessions.changed();
                 if (url!=null && url.startsWith("https://")) {
                     history.remove(url);
@@ -755,6 +747,18 @@ public class Browser extends Activity {
         current.web.reload();
     }
 
+    void adControls(Tab tab) {
+        AdBlock filter=tab.adblock;
+        String status=filter.enabled ? "On" : "Paused";
+        new Sheet(this).setTitle("Ad blocking")
+            .setMessage(status+" in this tab    ·    "+filter.count.get()+" requests blocked")
+            .setMessage("Filters known ads and trackers, hides ad slots and skips supported video ads. "
+                +"Only network requests are counted. Changes reload this page and apply until you close this tab.")
+            .setPositiveButton(filter.enabled ? "Pause for this tab" : "Resume blocking",(d,n) -> {
+                if (current==tab && !tab.home) filter.toggle();
+            }).setNegativeButton("Cancel",null).show();
+    }
+
     void menu() {
         Sheet sheet=new Sheet(this).setTitle("rav");
         Drawable logo=getDrawable(R.drawable.mark).mutate();
@@ -769,6 +773,12 @@ public class Browser extends Activity {
         quickAction(sheet,quick,loading ? R.drawable.ic_close : R.drawable.ic_reload,"Reload or stop",reload);
         quickAction(sheet,quick,R.drawable.ic_tabs,"Show tabs",count);
         sheet.body.addView(quick,-1,dp(62));
+        if (page) {
+            Tab tab=current;
+            AdBlock filter=tab.adblock;
+            sheet.item(sheet.group(),filter.enabled ? R.drawable.ic_shield : R.drawable.ic_shieldoff,
+                "Ad blocking",filter.enabled ? filter.count.get()+" blocked" : "Paused",true,() -> adControls(tab));
+        }
         LinearLayout group=sheet.group();
         sheet.item(group,R.drawable.ic_newtab,"New tab",null,true,this::newTab);
         sheet.item(group,R.drawable.ic_undo,"Reopen closed tab",null,!closed.isEmpty(),() -> {

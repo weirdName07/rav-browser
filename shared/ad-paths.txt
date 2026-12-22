@@ -1,0 +1,11 @@
+# Host scope and case-insensitive path pattern. Never match query strings.
+* /(?:pagead|pagead2|gampad|adserver|ad-serving|adservice|adsystem|ad-delivery|ads-delivery|adtech|adtag|adclick|adframe|adunit|adslots?)(?:/|$)
+* /(?:vast|vmap)(?:[0-9]+)?(?:/|\.(?:xml|json|php|aspx?|js)$|$)
+* /(?:video[-_]?ads?|ad[-_]?(?:breaks?|pod|roll|manifest|playlist|schedule)|(?:pre|mid|post)[-_]?roll)(?:/|\.(?:xml|json|js|mp4|webm|m3u8|mpd)$|$)
+* /(?:adsbygoogle|show_ads|prebid(?:[-.][0-9.]+)?|adchoices|ads?|admanager|adloader|adscript|adservice|popunder)(?:\.min)?\.js$
+* /(?:ads|adverts|advertisements)/.+\.(?:js|gif|jpe?g|webp|png|mp4|m3u8|mpd|webm|xml)$
+* /(?:api/(?:v[0-9]+/)?ads|adserver\.(?:php|aspx?)|ads\.(?:json|xml))(?:/|$)
+youtube.com ^/(?:api/stats/ads|api/stats/atr|api/stats/qoe/ad|get_midroll_info|youtubei/v1/player/ad_break|youtubei/v1/get_ad_break)(?:/|$)
+youtube-nocookie.com ^/(?:api/stats/ads|get_midroll_info|youtubei/v1/player/ad_break)(?:/|$)
+google.com ^/(?:ads/measurement|adsense|ads/ga-audiences|ads/pagead|aclk)(?:/|$)
+facebook.com ^/(?:tr|ads/measurement)(?:/|$)
