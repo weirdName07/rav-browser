@@ -6,7 +6,7 @@ from urllib.parse import quote_plus
 
 from PySide6.QtCore import Qt, QUrl, QSettings, QSize, QStandardPaths, QStringListModel, QTimer
 from PySide6.QtGui import QShortcut, QIcon, QColor, QDesktopServices
-from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineUrlRequestInterceptor, QWebEnginePage
+from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineUrlRequestInterceptor, QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication, QWidget, QLabel, QTabBar, QSplitter, QStackedWidget, QListWidget, QListWidgetItem,
@@ -52,9 +52,12 @@ class Tab(QStackedWidget):
         self.home = Home(pane.browser, self.open)
         self.pending = ""
         self.pending_title = ""
+        self.group = ""
         self.pinned = False
         self.idle_since = time.monotonic()
         self.web = QWebEngineView(pane.browser.profile)
+        self.web.settings().setAttribute(QWebEngineSettings.FullScreenSupportEnabled, True)
+        self.web.page().fullScreenRequested.connect(self.fullscreen_request)
         self.web.page().permissionRequested.connect(self.permission)
         self.web.page().audioMutedChanged.connect(self.changed)
         self.web.page().lifecycleStateChanged.connect(self.changed)
@@ -74,6 +77,19 @@ class Tab(QStackedWidget):
         self.web.loadFinished.connect(self.finished)
         self.web.page().newWindowRequested.connect(self.popup)
         self.web.page().windowCloseRequested.connect(self.close_requested)
+
+    def fullscreen_request(self, request):
+        browser = self.pane.browser
+        if request.toggleOn():
+            if browser.media_tab or not self.web.isVisible() or not browser.isActiveWindow():
+                request.reject()
+                return
+            request.accept()
+            browser.enter_media(self, request.origin().host())
+        else:
+            request.accept()
+            if browser.media_tab == self:
+                browser.exit_media(False)
 
     def permission(self, request):
         labels = {"MediaAudioCapture": "microphone", "MediaVideoCapture": "camera",
@@ -184,8 +200,9 @@ class Pane(QWidget):
         self.closed = []
         self.setMinimumWidth(340)
         layout = box(self)
-        strip = box(horizontal=True, gap=2, margins=(6,4,6,4))
-        layout.addLayout(strip)
+        self.header = QWidget()
+        strip = box(self.header, True, gap=2, margins=(6,4,6,4))
+        layout.addWidget(self.header)
         if browser.private:
             badge = QLabel("Private")
             badge.setStyleSheet("color:#cbb3ff;padding:4px")
@@ -212,7 +229,7 @@ class Pane(QWidget):
             tool(strip, "tabs", "Workspaces   Ctrl+Shift+S", browser.workspace_dialog, 17)
         self.split_button = tool(strip, "split", "Toggle split view", browser.split)
         tool(strip, "menu", "rav menu", self.menu)
-        toolbar = QWidget(objectName="toolbar")
+        self.toolbar = toolbar = QWidget(objectName="toolbar")
         layout.addWidget(toolbar)
         nav = box(toolbar, True, 1, (7,5,7,5))
         self.back_button = tool(nav, "back", "Back", self.back)
@@ -304,6 +321,8 @@ class Pane(QWidget):
     def switch(self, index):
         tab = self.tabs.tabData(index)
         if tab:
+            if self.browser.media_tab and self.browser.media_tab != tab:
+                self.browser.exit_media()
             self.end_find()
             self.pages.setCurrentWidget(tab)
             if not self.isHidden():
@@ -354,6 +373,8 @@ class Pane(QWidget):
             return
         if tab.url() and QUrl(tab.url()).scheme() in ("http", "https"):
             self.closed = (self.closed + [tab.url()])[-25:]
+        if self.browser.media_tab is tab:
+            self.browser.exit_media()
         self.browser.schedule()
         self.tabs.removeTab(i)
         self.pages.removeWidget(tab)
@@ -373,6 +394,8 @@ class Pane(QWidget):
             return
         self.browser.schedule()
         prefix = ("◆ " if tab.pinned else "") + ("Muted · " if tab.web.page().isAudioMuted() else "")
+        if tab.group:
+            prefix += tab.group[:16].replace("&", "&&") + "  /  "
         self.tabs.setTabText(i, prefix + tab.label()[:32].replace("&", "&&"))
         self.tabs.setTabToolTip(i, tab.url() or "New tab")
         fav = tab.web.icon()
@@ -409,6 +432,7 @@ class Pane(QWidget):
         self.suggestions.complete()
 
     def location(self):
+        self.browser.exit_media()
         self.address.setFocus()
         self.address.selectAll()
 
@@ -493,6 +517,44 @@ class Pane(QWidget):
         view = self.view()
         view.setZoomFactor(max(.3, min(4, view.zoomFactor()+delta)) if delta else 1)
 
+    def set_group(self, tab, name):
+        tab.group = name.strip()
+        if tab.group:
+            members = [i for i in range(self.tabs.count()) if self.tabs.tabData(i).group == tab.group
+                       and self.tabs.tabData(i) is not tab]
+            if members:
+                current = self.index(tab)
+                self.tabs.moveTab(current, members[-1] + int(current > members[-1]))
+        tab.changed()
+
+    def group_menu(self, menu, tab):
+        groups = menu.addMenu("Tab group")
+        def create():
+            name, ok = QInputDialog.getText(self, "rav", "Group name")
+            if ok and name.strip():
+                self.set_group(tab, name[:40])
+        groups.addAction("New group…", create)
+        members = [self.tabs.tabData(i) for i in range(self.tabs.count())]
+        for name in sorted({t.group for t in members if t.group and t.group != tab.group}):
+            groups.addAction(name.replace("&", "&&"), lambda checked=False, name=name: self.set_group(tab, name))
+        if tab.group:
+            group = [t for t in members if t.group == tab.group]
+            groups.addSeparator()
+            groups.addAction("Remove from group", lambda: self.set_group(tab, ""))
+            groups.addAction("Find group tabs", lambda: self.browser.jump(tab.group))
+            def mute():
+                muted = not all(t.web.page().isAudioMuted() for t in group)
+                for t in group:
+                    t.web.page().setAudioMuted(muted)
+            groups.addAction("Unmute group" if all(t.web.page().isAudioMuted() for t in group)
+                             else "Mute group", mute)
+            def close_group():
+                if confirm(self, "Close group", f"Close all unpinned tabs in {tab.group}?"):
+                    for t in group:
+                        if not t.pinned:
+                            self.close_tab(self.index(t))
+            groups.addAction("Close unpinned group tabs", close_group)
+
     def pin(self, tab):
         tab.pinned = not tab.pinned
         target = sum(1 for i in range(self.tabs.count()) if self.tabs.tabData(i).pinned and self.tabs.tabData(i) != tab)
@@ -511,6 +573,7 @@ class Pane(QWidget):
             return
         tab = self.tabs.tabData(i)
         menu = QMenu(self)
+        self.group_menu(menu, tab)
         menu.addAction("Unpin" if tab.pinned else "Pin", lambda: self.pin(tab))
         page = tab.web.page()
         menu.addAction("Unmute tab" if page.isAudioMuted() else "Mute tab",
@@ -571,6 +634,12 @@ class Browser(Features, QWidget):
         self.history = {}
         self.downloads = []
         layout = box(self)
+        self.media_tab = None
+        self.media_exit = QPushButton()
+        self.media_exit.setFixedHeight(30)
+        self.media_exit.clicked.connect(lambda: self.exit_media())
+        self.media_exit.hide()
+        layout.addWidget(self.media_exit)
         self.splitter = QSplitter()
         self.splitter.setChildrenCollapsible(False)
         layout.addWidget(self.splitter)
@@ -633,10 +702,42 @@ class Browser(Features, QWidget):
         tabs = self.active.tabs
         tabs.setCurrentIndex((tabs.currentIndex()+delta) % tabs.count())
 
+    def enter_media(self, tab, origin):
+        self.media_tab = tab
+        self.active = pane = tab.pane
+        self.before_media = self.windowState()
+        self.media_other = next(p for p in self.panes if p is not pane)
+        self.restore_other = not self.media_other.isHidden()
+        self.media_other.hide()
+        pane.end_find()
+        for widget in (pane.header, pane.toolbar, pane.side, pane.progress):
+            widget.hide()
+        self.media_exit.setText(f"rav    ·    {origin}    ·    Exit full screen (Esc)")
+        self.media_exit.show()
+        self.showFullScreen()
+
+    def exit_media(self, notify=True):
+        if not self.media_tab:
+            return
+        tab = self.media_tab
+        self.media_tab = None
+        if notify:
+            tab.web.page().triggerAction(QWebEnginePage.ExitFullScreen)
+        self.media_exit.hide()
+        self.media_other.setVisible(self.restore_other)
+        pane = tab.pane
+        pane.header.show()
+        pane.toolbar.show()
+        pane.progress.show()
+        pane.orientation()
+        self.setWindowState(self.before_media)
+
     def escape(self):
         pane = self.active
         if pane.find_bar.isVisible():
             pane.end_find()
+        elif self.media_tab:
+            self.exit_media()
         elif self.isFullScreen():
             self.showNormal()
         else:
@@ -644,7 +745,10 @@ class Browser(Features, QWidget):
             pane.view().stop()
 
     def fullscreen(self):
-        self.showNormal() if self.isFullScreen() else self.showFullScreen()
+        if self.media_tab:
+            self.exit_media()
+        else:
+            self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
     def focus_changed(self, old, new):
         for pane in self.panes:
@@ -659,6 +763,7 @@ class Browser(Features, QWidget):
             self.settings.setValue("vertical", self.vertical)
 
     def split(self):
+        self.exit_media()
         right = self.panes[1]
         opening = right.isHidden()
         right.setVisible(opening)

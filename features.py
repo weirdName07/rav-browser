@@ -120,6 +120,7 @@ class Features:
             self.settings.sync()
 
     def closeEvent(self, event):
+        self.exit_media()
         self.snapshot_timer.stop()
         self.checkpoint()
         self.ready = False
@@ -132,15 +133,16 @@ class Features:
         super().closeEvent(event)
 
     def snapshot(self):
-        state = {"split": not self.panes[1].isHidden(), "active": self.panes.index(self.active),
-                 "sizes": self.splitter.sizes(), "panes": []}
+        split = self.restore_other if self.media_tab else not self.panes[1].isHidden()
+        state = {"split": split, "active": self.panes.index(self.active),
+                 "sizes": [] if self.media_tab else self.splitter.sizes(), "panes": []}
         for pane in self.panes:
             tabs = []
             for i in range(pane.tabs.count()):
                 tab = pane.tabs.tabData(i)
                 url = address_only(tab.url())
                 tabs.append({"url": url, "title": tab.label()[:100] if url else "New tab",
-                             "pinned": tab.pinned, "muted": tab.web.page().isAudioMuted()})
+                             "group": tab.group, "pinned": tab.pinned, "muted": tab.web.page().isAudioMuted()})
             state["panes"].append({"index": pane.tabs.currentIndex(), "tabs": tabs})
         return state
 
@@ -158,6 +160,7 @@ class Features:
                 tab = pane.tab() if reuse and i == 0 else pane.add(background=True)
                 tab.pending = address_only(row["url"])
                 tab.pending_title = row["title"]
+                tab.group = row.get("group", "")
                 tab.pinned = row["pinned"]
                 tab.web.page().setAudioMuted(row["muted"])
                 pane.update_tab(tab)
@@ -226,9 +229,12 @@ class Features:
         row.addWidget(QPushButton("Open", clicked=lambda: action()))
         dialog.exec()
 
-    def jump(self):
+    def jump(self, term=""):
+        self.exit_media()
         dialog, layout = panel(self, "Jump to a tab or page", 590)
-        search = QLineEdit(placeholderText="Search tabs, bookmarks and session history")
+        search = QLineEdit(placeholderText="Search tabs, groups, bookmarks and session history")
+        if isinstance(term, str):
+            search.setText(term)
         layout.addWidget(search)
         results = QListWidget()
         results.setMinimumHeight(315)
@@ -248,7 +254,8 @@ class Features:
                 choices.append((tab, url))
                 seen.add(url)
             for pane, _, tab in self.all_tabs():
-                match("Left" if pane is self.panes[0] else "Right", tab.label(), tab.url(), tab)
+                title = f"{tab.group}  /  {tab.label()}" if tab.group else tab.label()
+                match("Left" if pane is self.panes[0] else "Right", title, tab.url(), tab)
             for kind, data in [("Bookmark", self.bookmarks), ("History", self.history)]:
                 for url, title in reversed(data.items()):
                     match(kind, title, url)
