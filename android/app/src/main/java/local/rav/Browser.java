@@ -19,19 +19,22 @@ import java.util.*;
 public class Browser extends Activity {
     static final int NIGHT = 0xff111621, PANEL = 0xff202b3d, MINT = 0xff92f4da, CLOUD = 0xffe1e7f3;
     final Set<String> blocked = new HashSet<>();
-    final ArrayList<WebView> tabs = new ArrayList<>();
+    final ArrayList<Tab> tabs = new ArrayList<>();
     final ArrayDeque<String> closed = new ArrayDeque<>();
     final LinkedHashMap<String,String> history = new LinkedHashMap<>();
-    final Set<WebView> atHome = new HashSet<>();
+    TabDeck deck;
+    Bitmap wallpaper;
+    ImageView backdrop;
     SharedPreferences prefs;
     FrameLayout content;
     LinearLayout root, findBar;
     View home;
-    EditText address, query;
+    EditText address, query, homeSearch;
     ImageButton bookmark, reload, back, forward;
     TextView count;
     ProgressBar progress;
-    WebView current;
+    Tab current;
+    boolean loading;
     JSONArray sites;
     JSONObject bookmarks, engines;
     Sessions sessions;
@@ -71,7 +74,7 @@ public class Browser extends Activity {
         ImageButton b = new ImageButton(this);
         b.setImageResource(image);
         b.setColorFilter(CLOUD);
-        b.setBackgroundResource(android.R.drawable.list_selector_background);
+        b.setBackground(Sheet.ripple(this,Color.TRANSPARENT,18));
         b.setContentDescription(name);
         b.setTooltipText(name);
         b.setOnClickListener(v -> action.run());
@@ -98,6 +101,7 @@ public class Browser extends Activity {
             bookmarks = new JSONObject(prefs.getString("bookmarks", "{}"));
         } catch (Exception e) { throw new IllegalStateException(e); }
         sessions = new Sessions(this);
+        deck = new TabDeck(this);
         files = new BrowserFiles(this);
         root = row(true);
         root.setBackgroundColor(NIGHT);
@@ -126,7 +130,7 @@ public class Browser extends Activity {
         pill.addView(address,new LinearLayout.LayoutParams(0,-1,1));
         bookmark = button(pill,R.drawable.ic_star,"Toggle bookmark",this::mark);
         reload = button(bar,R.drawable.ic_reload,"Reload or stop",() -> {
-            if (current.getProgress()<100) current.stopLoading(); else current.reload();
+            if (loading) current.web.stopLoading(); else current.web.reload();
         });
         progress = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         progress.setProgressTintList(android.content.res.ColorStateList.valueOf(MINT));
@@ -134,39 +138,75 @@ public class Browser extends Activity {
         content = new FrameLayout(this);
         root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         buildHome();
+        new Thread(() -> {
+            try (InputStream stream = getAssets().open("aurora.png")) {
+                Bitmap decoded=BitmapFactory.decodeStream(stream);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    wallpaper=decoded;
+                    backdrop.setImageBitmap(decoded);
+                    deck.refresh();
+                });
+            } catch (IOException ignored) { /* Solid background remains available. */ }
+        },"rav-wallpaper").start();
         findBar = row(false);
         query = field("Find on page");
         query.setOnEditorActionListener((v,id,e) -> {
-            current.findAllAsync(v.getText().toString());
+            current.web.findAllAsync(v.getText().toString());
             hideKeys();
             return true;
         });
         findBar.addView(query,new LinearLayout.LayoutParams(0,-1,1));
-        button(findBar,R.drawable.ic_up,"Previous match",() -> current.findNext(false));
-        button(findBar,R.drawable.ic_down,"Next match",() -> current.findNext(true));
+        button(findBar,R.drawable.ic_up,"Previous match",() -> current.web.findNext(false));
+        button(findBar,R.drawable.ic_down,"Next match",() -> current.web.findNext(true));
         button(findBar,R.drawable.ic_close,"Close find",this::endFind);
         root.addView(findBar,-1,dp(48));
         findBar.setVisibility(View.GONE);
-        LinearLayout bottom = row(false);
+        LinearLayout bottom = new LinearLayout(this) {
+            float x, y;
+            public boolean onInterceptTouchEvent(MotionEvent event) {
+                if (event.getActionMasked()==MotionEvent.ACTION_DOWN) {
+                    x=event.getX();
+                    y=event.getY();
+                }
+                return event.getActionMasked()==MotionEvent.ACTION_MOVE &&
+                    Math.abs(event.getX()-x)>dp(16) && Math.abs(event.getX()-x)>2*Math.abs(event.getY()-y);
+            }
+            public boolean onTouchEvent(MotionEvent event) {
+                float dx=event.getX()-x;
+                if (event.getActionMasked()==MotionEvent.ACTION_UP && Math.abs(dx)>dp(44)
+                        && Math.abs(dx)>Math.abs(event.getY()-y) && tabs.size()>1) {
+                    int next=tabs.indexOf(current)+(dx<0 ? 1 : -1);
+                    select(tabs.get(Math.floorMod(next,tabs.size())));
+                }
+                return true;
+            }
+        };
+        bottom.setGravity(Gravity.CENTER);
         root.addView(bottom,-1,dp(58));
         back = button(bottom,R.drawable.ic_back,"Back",this::goBack);
         forward = button(bottom,R.drawable.ic_forward,"Forward",() -> {
-            if (atHome.remove(current)) showPage(); else current.goForward();
+            if (current.home) { current.home=false; showPage(); } else current.web.goForward();
         });
         ImageButton plus = button(bottom,R.drawable.ic_plus,"New tab",this::newTab);
         plus.setColorFilter(NIGHT);
-        plus.setBackground(shape(MINT,16));
+        plus.setBackground(Sheet.ripple(this,MINT,17));
         count = label("1",14,CLOUD);
-        count.setBackgroundResource(R.drawable.ic_tabs);
-        count.setOnClickListener(v -> switcher());
+        GradientDrawable counter=shape(0xff1d2a3d,13);
+        counter.setStroke(dp(1),0xff41566c);
+        count.setBackground(counter);
+        count.setForeground(Sheet.ripple(this,Color.TRANSPARENT,13));
+        count.setTypeface(Typeface.DEFAULT_BOLD);
+        count.setOnClickListener(v -> deck.show());
         count.setOnLongClickListener(v -> { close(current); return true; });
         bottom.addView(count,dp(32),dp(32));
         button(bottom,R.drawable.ic_menu,"rav menu",this::menu);
         for (int i=0;i<5;i++) {
             View child = bottom.getChildAt(i);
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams)child.getLayoutParams();
-            lp.width = lp.height = dp(i==3 ? 34 : 44);
-            lp.setMargins(dp(8),0,dp(8),0);
+            lp.width = lp.height = dp(i==3 ? 40 : 46);
+            int gap=dp(Math.max(0,Math.min(18,(getResources().getConfiguration().screenWidthDp-236)/10)));
+            lp.setMargins(gap,0,gap,0);
         }
         if (!sessions.startup()) newTab();
         acceptLink(getIntent());
@@ -179,7 +219,8 @@ public class Browser extends Activity {
         Uri url = intent.getData();
         if (url==null || url.getHost()==null || url.getUserInfo()!=null ||
                 !("https".equals(url.getScheme()) || "http".equals(url.getScheme()))) return;
-        if (!atHome.contains(current)) newTab();
+        deck.hide();
+        if (!current.home) newTab();
         navigate(url.buildUpon().scheme("https").build().toString());
     }
 
@@ -224,9 +265,8 @@ public class Browser extends Activity {
         layer.setBackgroundColor(0xff0c1830);
         ImageView bg = new ImageView(this);
         bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        try (InputStream stream = getAssets().open("aurora.png")) {
-            bg.setImageBitmap(BitmapFactory.decodeStream(stream));
-        } catch (IOException e) { throw new IllegalStateException(e); }
+        backdrop=bg;
+        bg.setImageBitmap(wallpaper);
         layer.addView(bg,-1,-1);
         bg.setVisibility(prefs.getBoolean("scenic",true) ? View.VISIBLE : View.INVISIBLE);
         ScrollView scroller = new ScrollView(this);
@@ -246,6 +286,8 @@ public class Browser extends Activity {
         brand.addView(word);
         group.addView(brand);
         EditText search = field("Search the web or enter a URL");
+        if (homeSearch!=null) search.setText(homeSearch.getText());
+        homeSearch=search;
         search.setBackground(shape(0xf8f8fbff,29));
         search.setTextColor(NIGHT);
         search.setTextSize(15);
@@ -276,11 +318,12 @@ public class Browser extends Activity {
             GradientDrawable tileBg = shape(0xcc0c1a34,16);
             tileBg.setStroke(dp(1),0x37ffffff);
             tile.setBackground(tileBg);
+            tile.setForeground(Sheet.ripple(this,Color.TRANSPARENT,16));
             tile.setOnClickListener(v -> {
                 if (site==null) addSite(); else navigate(site.optString(1));
             });
             if (site!=null) tile.setOnLongClickListener(v -> {
-                new AlertDialog.Builder(this).setTitle("Remove "+site.optString(0)+"?")
+                new Sheet(this).setTitle("Remove "+site.optString(0)+"?")
                     .setPositiveButton("Remove",(d,n) -> { sites.remove(index); saveSites(); })
                     .setNegativeButton("Cancel",null).show();
                 return true;
@@ -292,7 +335,7 @@ public class Browser extends Activity {
             tiles.addView(tile,lp);
         }
         ImageButton edit = new ImageButton(this);
-        edit.setBackground(shape(0xaa111921,22));
+        edit.setBackground(Sheet.ripple(this,0xaa111921,22));
         edit.setImageResource(R.drawable.ic_edit);
         edit.setContentDescription("Toggle wallpaper");
         edit.setOnClickListener(v -> {
@@ -307,19 +350,25 @@ public class Browser extends Activity {
 
     public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
+        boolean showing=deck.showing();
+        deck.hide();
         buildHome();
-        if (atHome.contains(current)) showHome();
+        if (current.home) showPage();
+        if (showing) deck.show();
     }
 
     void addSite() {
         LinearLayout box = row(true);
         box.setPadding(dp(18),dp(6),dp(18),0);
         EditText name = new EditText(this), link = new EditText(this);
+        Sheet.input(this,name);
+        Sheet.input(this,link);
         name.setHint("Name");
         link.setHint("Website address");
         box.addView(name,-1,-2);
+        box.addView(new View(this),-1,dp(8));
         box.addView(link,-1,-2);
-        new AlertDialog.Builder(this).setTitle("Add shortcut").setView(box)
+        new Sheet(this).setTitle("Add shortcut").setView(box)
             .setPositiveButton("Add",(d,n) -> {
                 String url = link.getText().toString().trim();
                 if (url.isEmpty()) return;
@@ -342,8 +391,15 @@ public class Browser extends Activity {
         select(createTab());
     }
 
-    WebView createTab() {
-        WebView w = new WebView(this);
+    Tab createTab() {
+        Tab tab=new Tab();
+        tabs.add(tab);
+        return tab;
+    }
+
+    void ensureRenderer(Tab tab) {
+        if (tab.web!=null) return;
+        WebView w = tab.web = new WebView(this);
         WebSettings settings = w.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -375,14 +431,12 @@ public class Browser extends Activity {
             }
             public void onPageStarted(WebView v,String url,Bitmap icon) {
                 files.cancel(v);
-                if (v == current && !atHome.contains(v)) {
-                    address.setText(url);
-                    refresh();
-                }
+                deck.forget(tab);
+                if (tab==current && !tab.home) refresh();
             }
             public void doUpdateVisitedHistory(WebView v,String url,boolean reload) {
                 sessions.changed();
-                if (v == current) refresh();
+                if (tab==current) refresh();
             }
             public void onPageFinished(WebView v,String url) {
                 sessions.changed();
@@ -391,7 +445,11 @@ public class Browser extends Activity {
                     history.put(url,v.getTitle()==null ? url : v.getTitle());
                     if (history.size()>500) history.remove(history.keySet().iterator().next());
                 }
-                if (v == current) refresh();
+                if (tab==current) {
+                    refresh();
+                    w.postDelayed(() -> deck.capture(tab),200);
+                }
+                deck.refresh();
             }
         });
         w.setWebChromeClient(new WebChromeClient() {
@@ -399,7 +457,7 @@ public class Browser extends Activity {
                 return files.choose(view,cb,params);
             }
             public void onShowCustomView(View v, CustomViewCallback done) {
-                if (w!=current || atHome.contains(w) || video!=null) {
+                if (tab!=current || tab.home || deck.showing() || video!=null) {
                     done.onCustomViewHidden();
                     return;
                 }
@@ -409,39 +467,42 @@ public class Browser extends Activity {
                 root.setVisibility(View.INVISIBLE);
                 if (Build.VERSION.SDK_INT>=30) getWindow().getInsetsController().hide(WindowInsets.Type.systemBars());
             }
-            public void onHideCustomView() { if (w==current) exitVideo(); }
+            public void onHideCustomView() { if (tab==current) exitVideo(); }
             public void onProgressChanged(WebView v,int p) {
-                if (v==current && !atHome.contains(v)) loading(p);
+                if (tab==current && !tab.home) loading(p);
             }
         });
-        tabs.add(w);
-        atHome.add(w);
-        return w;
     }
 
     void loading(int p) {
         progress.setProgress(p==100 ? 0 : p);
+        if (loading==(p<100)) return;
+        loading=p<100;
         reload.setImageResource(p==100 ? R.drawable.ic_reload : R.drawable.ic_close);
     }
 
     String url() {
-        return atHome.contains(current) || current.getUrl()==null ? "" : current.getUrl();
+        return current.url();
     }
 
     void refresh() {
-        boolean start = atHome.contains(current);
-        if (!address.hasFocus()) address.setText(url());
-        count.setText(String.valueOf(tabs.size()));
-        count.setContentDescription(tabs.size()+(tabs.size()==1 ? " tab" : " tabs")+". Hold to close tab");
-        bookmark.setColorFilter(bookmarks.has(url()) ? MINT : CLOUD);
-        bookmark.setVisibility(url().startsWith("https://") ? View.VISIBLE : View.GONE);
+        boolean start=current.home;
+        String url=url();
+        if (!address.hasFocus() && !TextUtils.equals(address.getText(),url)) address.setText(url);
+        String n=String.valueOf(tabs.size());
+        if (!TextUtils.equals(count.getText(),n) || count.getContentDescription()==null) {
+            count.setText(n);
+            count.setContentDescription(n+(tabs.size()==1 ? " tab" : " tabs")+". Hold to close tab");
+        }
+        bookmark.setColorFilter(bookmarks.has(url) ? MINT : CLOUD);
+        bookmark.setVisibility(url.startsWith("https://") ? View.VISIBLE : View.GONE);
         reload.setEnabled(!start);
         reload.setAlpha(start ? .4f : 1f);
         back.setEnabled(!start);
-        forward.setEnabled(start ? current.getUrl()!=null : current.canGoForward());
+        forward.setEnabled(current.web!=null && (start ? current.web.getUrl()!=null : current.web.canGoForward()));
         back.setAlpha(back.isEnabled() ? 1f : .4f);
         forward.setAlpha(forward.isEnabled() ? 1f : .4f);
-        loading(start ? 100 : current.getProgress());
+        loading(start ? 100 : current.web.getProgress());
     }
 
     void hideKeys() {
@@ -449,99 +510,72 @@ public class Browser extends Activity {
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(),0);
     }
 
-    void select(WebView w) {
+    void select(Tab tab) {
         exitVideo();
         endFind();
-        current=w;
-        String pending = sessions.take(w);
+        if (current!=tab) {
+            deck.capture(current);
+            if (current!=null && current.home) current.draft=homeSearch.getText().toString();
+            homeSearch.setText(tab.draft);
+        }
+        current=tab;
+        String pending=tab.pendingUrl;
+        tab.pendingUrl=tab.pendingTitle="";
         if (pending.isEmpty()) showPage(); else navigate(pending);
-        sessions.changed();
     }
 
     void showPage() {
         sessions.changed();
-        hideKeys();
-        content.removeAllViews();
-        content.addView(atHome.contains(current) ? home : current,-1,-1);
+        if (!deck.showing() && !root.isFocused()) hideKeys();
+        View next=current.home ? home : current.web;
+        if (content.getChildAt(0)!=next) {
+            content.removeAllViews();
+            content.addView(next,-1,-1);
+        }
         refresh();
     }
 
     void showHome() {
         endFind();
-        current.stopLoading();
-        atHome.add(current);
+        if (current.web!=null) current.web.stopLoading();
+        current.home=true;
+        deck.forget(current);
         showPage();
     }
 
     void navigate(String url) {
         if (!url.startsWith("https://")) return;
         endFind();
-        atHome.remove(current);
+        ensureRenderer(current);
+        current.home=false;
+        current.draft="";
+        homeSearch.setText("");
         showPage();
-        current.loadUrl(url);
+        current.web.loadUrl(url);
         address.setText(url);
     }
 
-    void close(WebView w) {
-        int index=tabs.indexOf(w);
+    void close(Tab tab) {
+        int index=tabs.indexOf(tab);
         if (index<0) return;
-        String saved = sessions.url(w);
-        sessions.take(w);
-        files.cancel(w);
-        desktopTabs.remove(w);
+        String saved=Sessions.safeUrl(tab.url());
+        files.cancel(tab.web);
+        desktopTabs.remove(tab.web);
+        deck.forget(tab);
         if (!saved.isEmpty()) {
             closed.push(saved);
             if (closed.size()>25) closed.removeLast();
         }
         tabs.remove(index);
-        atHome.remove(w);
-        if (w==current) {
+        if (tab==current) {
             content.removeAllViews();
             current=null;
             if (tabs.isEmpty()) newTab(); else select(tabs.get(Math.min(index,tabs.size()-1)));
+        } else {
+            sessions.changed();
+            refresh();
         }
-        w.destroy();
-        sessions.changed();
-        refresh();
-    }
-
-    void switcher() {
-        LinearLayout list = row(true);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(list,-1,-2);
-        LinearLayout container = row(true);
-        EditText search = new EditText(this);
-        search.setHint("Search tabs");
-        search.setSingleLine();
-        search.setPadding(dp(20),dp(10),dp(20),dp(10));
-        container.addView(search,-1,-2);
-        container.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("rav   /   Tabs")
-            .setView(container).setPositiveButton("New tab",(d,n) -> newTab()).create();
-        for (WebView w: tabs) {
-            LinearLayout line = row(false);
-            String title = sessions.title(w);
-            line.setTag((title+" "+sessions.url(w)).toLowerCase(Locale.ROOT));
-            TextView name = label(title,16,w==current ? MINT : CLOUD);
-            name.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-            name.setPadding(dp(20),0,0,0);
-            name.setOnClickListener(v -> {dialog.dismiss(); select(w);});
-            line.addView(name,new LinearLayout.LayoutParams(0,dp(52),1));
-            button(line,R.drawable.ic_close,"Close tab",() -> {dialog.dismiss(); close(w);});
-            list.addView(line,-1,-2);
-        }
-        search.addTextChangedListener(new android.text.TextWatcher() {
-            public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
-            public void onTextChanged(CharSequence s,int start,int before,int count) {}
-            public void afterTextChanged(android.text.Editable text) {
-                String term = text.toString().toLowerCase(Locale.ROOT);
-                for (int i=0;i<list.getChildCount();i++) {
-                    View item=list.getChildAt(i);
-                    item.setVisibility(item.getTag().toString().contains(term) ? View.VISIBLE : View.GONE);
-                }
-            }
-        });
-        dialog.show();
+        if (tab.web!=null) tab.web.destroy();
     }
 
     void mark() {
@@ -549,7 +583,7 @@ public class Browser extends Activity {
         if (url.isEmpty()) return;
         try {
             if (bookmarks.has(url)) bookmarks.remove(url);
-            else bookmarks.put(url,current.getTitle()==null ? url : current.getTitle());
+            else bookmarks.put(url,current.title());
         } catch (JSONException e) { throw new IllegalArgumentException(e); }
         prefs.edit().putString("bookmarks",bookmarks.toString()).apply();
         refresh();
@@ -563,20 +597,54 @@ public class Browser extends Activity {
             while (it.hasNext()) keys.add(it.next());
         } else keys.addAll(history.keySet());
         Collections.reverse(keys);
-        String[] labels=new String[keys.size()];
-        for(int i=0;i<keys.size();i++) {
-            String url=keys.get(i);
-            labels[i]=(saved ? bookmarks.optString(url) : history.get(url))+"\n"+Uri.parse(url).getHost();
+        Sheet sheet=new Sheet(this).setTitle(saved ? "Bookmarks" : "Session history");
+        if (keys.isEmpty()) {
+            ImageView icon=new ImageView(this);
+            icon.setImageResource(saved ? R.drawable.ic_star : R.drawable.ic_history);
+            icon.setColorFilter(MINT);
+            icon.setPadding(dp(15),dp(15),dp(15),dp(15));
+            icon.setBackground(shape(0xff20403f,24));
+            sheet.body.setGravity(Gravity.CENTER_HORIZONTAL);
+            sheet.body.addView(icon,dp(64),dp(64));
+            TextView empty=label(saved ? "No bookmarks yet" : "No pages visited yet",17,CLOUD);
+            sheet.body.addView(empty,-1,dp(44));
+            sheet.body.addView(label(saved ? "Star a page to save it here." : "Pages appear here during this session.",14,Sheet.MUTED),-1,-2);
+        } else {
+            ListView list=new ListView(this);
+            list.setDivider(null);
+            list.setAdapter(new BaseAdapter() {
+                public int getCount() { return keys.size(); }
+                public String getItem(int i) { return keys.get(i); }
+                public long getItemId(int i) { return i; }
+                public View getView(int i,View reuse,ViewGroup parent) {
+                    LinearLayout link=(LinearLayout)reuse;
+                    if (link==null) {
+                        link=row(true);
+                        link.setPadding(dp(14),dp(10),dp(14),dp(10));
+                        link.setBackground(Sheet.ripple(Browser.this,Sheet.RAISED,14));
+                        for (int j=0;j<2;j++) {
+                            TextView text=label("",j==0 ? 15 : 13,j==0 ? CLOUD : Sheet.MUTED);
+                            text.setGravity(Gravity.START);
+                            link.addView(text,-1,-2);
+                        }
+                    }
+                    String url=getItem(i);
+                    ((TextView)link.getChildAt(0)).setText(saved ? bookmarks.optString(url) : history.get(url));
+                    ((TextView)link.getChildAt(1)).setText(Uri.parse(url).getHost());
+                    return link;
+                }
+            });
+            list.setOnItemClickListener((p,v,i,id) -> { sheet.dialog.dismiss(); navigate(keys.get(i)); });
+            sheet.card.removeViewAt(1);
+            sheet.card.addView(list,new LinearLayout.LayoutParams(-1,-2,1));
+            if (!saved) sheet.setNeutralButton("Clear list",(d,i) -> {history.clear(); closed.clear();});
         }
-        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(saved ? "Bookmarks" : "Session history");
-        if (keys.isEmpty()) dialog.setMessage(saved ? "Star a page to save it here." : "No pages visited yet.");
-        else dialog.setItems(labels,(d,i) -> navigate(keys.get(i)));
-        if (!saved) dialog.setNeutralButton("Clear list",(d,i) -> {history.clear(); closed.clear();});
-        dialog.setNegativeButton("Done",null).show();
+        sheet.setPositiveButton("Done",null).show();
     }
 
     void endFind() {
-        if (current!=null) current.clearMatches();
+        if (findBar.getVisibility()!=View.VISIBLE) return;
+        if (current!=null && current.web!=null) current.web.clearMatches();
         findBar.setVisibility(View.GONE);
         hideKeys();
     }
@@ -587,13 +655,14 @@ public class Browser extends Activity {
         if ((hit.getType()!=WebView.HitTestResult.SRC_ANCHOR_TYPE &&
              hit.getType()!=WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) ||
              target==null || !target.startsWith("https://")) return false;
-        new AlertDialog.Builder(this).setTitle(Uri.parse(target).getHost())
-            .setItems(new String[]{"Open in new tab","Copy link","Share link"},(d,index) -> {
-                if (index==0) { newTab(); navigate(target); }
-                if (index==1) getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("rav",target));
-                if (index==2) startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
-                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT,target),"Share link"));
-            }).show();
+        Sheet sheet=new Sheet(this).setTitle(Uri.parse(target).getHost());
+        LinearLayout group=sheet.group();
+        sheet.item(group,R.drawable.ic_newtab,"Open in new tab",null,true,() -> { newTab(); navigate(target); });
+        sheet.item(group,R.drawable.ic_copy,"Copy link",null,true,() -> getSystemService(ClipboardManager.class)
+            .setPrimaryClip(ClipData.newPlainText("rav",target)));
+        sheet.item(group,R.drawable.ic_share,"Share link",null,true,() -> startActivity(Intent.createChooser(
+            new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,target),"Share link")));
+        sheet.show();
         return true;
     }
 
@@ -609,107 +678,144 @@ public class Browser extends Activity {
 
     void preferences() {
         LinearLayout controls = row(true);
-        controls.setPadding(dp(24),dp(12),dp(24),dp(12));
-        ArrayList<String> choices = new ArrayList<>();
-        for (Iterator<String> it=engines.keys();it.hasNext();) choices.add(it.next());
-        controls.addView(label("Search engine",15,MINT),-1,-2);
-        Spinner engine = new Spinner(this);
-        engine.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,choices));
-        engine.setSelection(choices.indexOf(prefs.getString("engine","DuckDuckGo")));
-        controls.addView(engine,-1,dp(52));
-        CheckBox restore = new CheckBox(this);
+        controls.setPadding(dp(6),dp(4),dp(6),dp(6));
+        TextView engine=label(prefs.getString("engine","DuckDuckGo"),15,MINT);
+        Sheet.styleButton(this,engine,false);
+        engine.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_search,0,R.drawable.ic_down,0);
+        engine.setOnClickListener(v -> {
+            Sheet options=new Sheet(this).setTitle("Search engine");
+            LinearLayout list=options.group();
+            for (Iterator<String> it=engines.keys();it.hasNext();) {
+                String name=it.next();
+                options.item(list,name.contentEquals(engine.getText()) ? R.drawable.ic_check : R.drawable.ic_globe,
+                    name,null,true,() -> engine.setText(name));
+            }
+            options.show();
+        });
+        controls.addView(label("Search engine",14,Sheet.MUTED),-1,dp(32));
+        controls.addView(engine,-1,dp(48));
+        Switch restore = new Switch(this);
+        restore.setTextColor(CLOUD);
+        restore.setTextSize(15);
+        restore.setThumbTintList(new android.content.res.ColorStateList(
+            new int[][]{{android.R.attr.state_checked},{}},new int[]{MINT,Sheet.MUTED}));
         restore.setText("Restore tabs on startup");
         restore.setChecked(sessions.resume);
-        controls.addView(restore,-1,-2);
+        controls.addView(restore,-1,dp(58));
         TextView detail = label("Saves URLs and titles locally. Turning this off deletes the automatic snapshot. Named workspaces stay saved.",14,CLOUD);
         detail.setSingleLine(false);
         detail.setGravity(Gravity.START);
+        detail.setTextColor(Sheet.MUTED);
+        detail.setPadding(0,0,0,dp(16));
         controls.addView(detail,-1,-2);
-        Button clear = new Button(this);
-        clear.setText("Clear browsing data");
-        clear.setAllCaps(false);
-        clear.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Clear browsing data?")
+        TextView clear=label("Clear browsing data",15,CLOUD);
+        Sheet.styleButton(this,clear,false);
+        clear.setTextColor(0xffffadad);
+        clear.setOnClickListener(v -> new Sheet(this).setTitle("Clear browsing data?")
             .setMessage("Remove cookies, WebView cache, web storage and session lists? This can sign you out. Open tabs and saved links remain.")
             .setPositiveButton("Clear",(d,n) -> {
                 CookieManager.getInstance().removeAllCookies(null);
                 WebStorage.getInstance().deleteAllData();
-                current.clearCache(true);
+                ensureRenderer(current);
+                current.web.clearCache(true);
+                deck.clear();
                 history.clear();
                 closed.clear();
-                for (WebView tab: tabs) tab.clearHistory();
+                for (Tab tab: tabs) if (tab.web!=null) tab.web.clearHistory();
             }).setNegativeButton("Cancel",null).show());
-        controls.addView(clear,-1,-2);
-        new AlertDialog.Builder(this).setTitle("Settings").setView(controls)
+        controls.addView(clear,-1,dp(48));
+        new Sheet(this).setTitle("Settings").setView(controls)
             .setPositiveButton("Save",(d,n) -> {
-                prefs.edit().putString("engine",engine.getSelectedItem().toString()).apply();
+                prefs.edit().putString("engine",engine.getText().toString()).apply();
                 sessions.toggle(restore.isChecked());
             }).setNegativeButton("Cancel",null).show();
     }
 
     void toggleDesktop() {
-        WebSettings s = current.getSettings();
-        if (desktopTabs.remove(current)) s.setUserAgentString(null);
+        WebSettings s = current.web.getSettings();
+        if (desktopTabs.remove(current.web)) s.setUserAgentString(null);
         else {
-            desktopTabs.add(current);
+            desktopTabs.add(current.web);
             s.setUserAgentString(WebSettings.getDefaultUserAgent(this)
                 .replaceFirst("[(][^)]*[)]","(X11; Linux x86_64)").replace(" Mobile",""));
         }
-        current.reload();
+        current.web.reload();
     }
 
     void menu() {
-        String[] choices={"New tab","Reopen closed tab","Bookmarks","Session history","Find on page",
-            "Share page","Copy link","Close tab","Workspaces","Downloads",
-            desktopTabs.contains(current) ? "Mobile site" : "Desktop site","Print / Save PDF","Settings"};
-        new AlertDialog.Builder(this).setTitle("rav").setItems(choices,(d,i) -> {
-            if (((i>=4 && i<=6) || i==10 || i==11) && url().isEmpty()) {
-                Toast.makeText(this,"Open a website first",Toast.LENGTH_SHORT).show();
-                return;
-            }
-            switch(i) {
-                case 0: newTab(); break;
-                case 1:
-                    if (!closed.isEmpty()) {newTab(); navigate(closed.pop());}
-                    else Toast.makeText(this,"No closed pages",Toast.LENGTH_SHORT).show();
-                    break;
-                case 2: library(true); break;
-                case 3: library(false); break;
-                case 4:
-                    findBar.setVisibility(View.VISIBLE);
-                    query.requestFocus();
-                    query.selectAll();
-                    query.postDelayed(() -> getSystemService(InputMethodManager.class)
-                        .showSoftInput(query,InputMethodManager.SHOW_IMPLICIT),150);
-                    break;
-                case 5:
-                    startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
-                        .setType("text/plain").putExtra(Intent.EXTRA_TEXT,url()),"Share page"));
-                    break;
-                case 6: getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("rav",url())); break;
-                case 7: close(current); break;
-                case 8: sessions.show(); break;
-                case 9:
-                    try { startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); }
-                    catch (ActivityNotFoundException e) { Toast.makeText(this,"Open Downloads in Files",Toast.LENGTH_SHORT).show(); }
-                    break;
-                case 10: toggleDesktop(); break;
-                case 11:
-                    getSystemService(android.print.PrintManager.class).print("rav page",
-                        current.createPrintDocumentAdapter("rav page"),null);
-                    break;
-                case 12: preferences(); break;
-            }
-        }).show();
+        Sheet sheet=new Sheet(this).setTitle("rav");
+        Drawable logo=getDrawable(R.drawable.mark).mutate();
+        logo.setBounds(0,0,dp(26),dp(26));
+        sheet.title.setCompoundDrawables(logo,null,null,null);
+        sheet.title.setCompoundDrawablePadding(dp(10));
+        LinearLayout quick=row(false);
+        boolean page=!url().isEmpty();
+        quickAction(sheet,quick,R.drawable.ic_back,"Back",back);
+        quickAction(sheet,quick,R.drawable.ic_forward,"Forward",forward);
+        quickAction(sheet,quick,R.drawable.ic_star,"Toggle bookmark",bookmark);
+        quickAction(sheet,quick,loading ? R.drawable.ic_close : R.drawable.ic_reload,"Reload or stop",reload);
+        quickAction(sheet,quick,R.drawable.ic_tabs,"Show tabs",count);
+        sheet.body.addView(quick,-1,dp(62));
+        LinearLayout group=sheet.group();
+        sheet.item(group,R.drawable.ic_newtab,"New tab",null,true,this::newTab);
+        sheet.item(group,R.drawable.ic_undo,"Reopen closed tab",null,!closed.isEmpty(),() -> {
+            newTab();
+            navigate(closed.pop());
+        });
+        sheet.item(group,R.drawable.ic_layers,"Workspaces",null,true,sessions::show);
+        group=sheet.group();
+        sheet.item(group,R.drawable.ic_book,"Bookmarks",String.valueOf(bookmarks.length()),true,() -> library(true));
+        sheet.item(group,R.drawable.ic_history,"Session history",String.valueOf(history.size()),true,() -> library(false));
+        sheet.item(group,R.drawable.ic_download,"Downloads",null,true,() -> {
+            try { startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); }
+            catch (ActivityNotFoundException e) { Toast.makeText(this,"Open Downloads in Files",Toast.LENGTH_SHORT).show(); }
+        });
+        sheet.item(group,R.drawable.ic_tune,"Settings",null,true,this::preferences);
+        if (page) {
+            group=sheet.group();
+            sheet.item(group,R.drawable.ic_search,"Find on page",null,true,() -> {
+                findBar.setVisibility(View.VISIBLE);
+                query.requestFocus();
+                query.selectAll();
+                query.post(() -> getSystemService(InputMethodManager.class)
+                    .showSoftInput(query,InputMethodManager.SHOW_IMPLICIT));
+            });
+            sheet.item(group,R.drawable.ic_share,"Share page",null,true,() -> startActivity(
+                Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT,url()),"Share page")));
+            sheet.item(group,R.drawable.ic_copy,"Copy link",null,true,() ->
+                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("rav",url())));
+            sheet.item(group,R.drawable.ic_screen,desktopTabs.contains(current.web) ? "Mobile site" : "Desktop site",
+                null,true,this::toggleDesktop);
+            sheet.item(group,R.drawable.ic_print,"Print / Save PDF",null,true,() ->
+                getSystemService(android.print.PrintManager.class).print("rav page",
+                    current.web.createPrintDocumentAdapter("rav page"),null));
+        }
+        sheet.item(sheet.group(),R.drawable.ic_close,"Close tab",null,true,() -> close(current));
+        sheet.show();
+    }
+
+    void quickAction(Sheet sheet,LinearLayout row,int icon,String label,View target) {
+        ImageButton key=button(row,icon,label,() -> {sheet.dialog.dismiss(); target.performClick();});
+        boolean enabled=target.isEnabled() && target.getVisibility()==View.VISIBLE;
+        key.setBackground(Sheet.ripple(this,Sheet.RAISED,19));
+        key.setEnabled(enabled);
+        if (!enabled) key.setAlpha(.42f);
+        if (target==bookmark && bookmarks.has(url())) key.setColorFilter(MINT);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);
+        lp.setMargins(dp(4),0,dp(4),0);
+        key.setLayoutParams(lp);
     }
 
     void goBack() {
-        if (current.canGoBack()) current.goBack(); else showHome();
+        if (!current.home && current.web.canGoBack()) current.web.goBack(); else showHome();
     }
 
     void systemBack() {
         if (video!=null) exitVideo();
+        else if (deck.showing()) deck.hide();
         else if (findBar.isShown()) endFind();
-        else if (!atHome.contains(current)) goBack();
+        else if (!current.home) goBack();
         else if (tabs.size()>1) close(current);
         else moveTaskToBack(true);
     }
@@ -729,9 +835,11 @@ public class Browser extends Activity {
     protected void onDestroy() {
         sessions.stop();
         exitVideo();
-        files.cancel(current);
+        deck.hide();
+        deck.clear();
+        files.cancel(current.web);
         content.removeAllViews();
-        for (WebView w:tabs) w.destroy();
+        for (Tab tab:tabs) if (tab.web!=null) tab.web.destroy();
         super.onDestroy();
     }
 }

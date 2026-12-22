@@ -1,20 +1,16 @@
 package local.rav;
 
-import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
-import android.webkit.WebView;
 import android.widget.EditText;
 import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.Iterator;
-import java.util.Map;
 
 /** URL snapshots. No page bodies, form values, cookies or navigation stacks. */
 final class Sessions {
@@ -22,7 +18,6 @@ final class Sessions {
     private final SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable write = this::checkpoint;
-    private final Map<WebView, JSONArray> pending = new HashMap<>();
     private final JSONObject spaces;
     private boolean restoring;
     boolean resume;
@@ -39,36 +34,18 @@ final class Sessions {
         catch (JSONException ignored) { return new JSONObject(); }
     }
 
-    private static String safeUrl(String input) {
+    static String safeUrl(String input) {
         if (input == null) return "";
         Uri url = Uri.parse(input);
         if (!"https".equals(url.getScheme()) || url.getHost()==null || url.getUserInfo()!=null) return "";
         return input;
     }
 
-    String url(WebView tab) {
-        if (pending.containsKey(tab)) return pending.get(tab).optString(0);
-        if (browser.atHome.contains(tab)) return "";
-        return safeUrl(tab.getUrl());
-    }
-
-    String title(WebView tab) {
-        if (pending.containsKey(tab)) return pending.get(tab).optString(1);
-        if (browser.atHome.contains(tab)) return "New tab";
-        String title = tab.getTitle();
-        return title == null || title.isEmpty() ? url(tab) : title;
-    }
-
-    String take(WebView tab) {
-        JSONArray item = pending.remove(tab);
-        return item==null ? "" : item.optString(0);
-    }
-
     private JSONObject snapshot() {
         JSONArray items = new JSONArray();
-        for (WebView tab : browser.tabs) {
-            String url = url(tab);
-            String name = url.isEmpty() ? "New tab" : title(tab);
+        for (Tab tab : browser.tabs) {
+            String url = safeUrl(tab.url());
+            String name = url.isEmpty() ? "New tab" : tab.title();
             items.put(new JSONArray().put(url).put(name.substring(0,Math.min(120,name.length()))));
         }
         try {
@@ -110,9 +87,12 @@ final class Sessions {
         int start = browser.tabs.size();
         try {
             for (int i=0;i<items.length();i++) {
-                WebView tab = browser.createTab();
+                Tab tab = browser.createTab();
                 JSONArray item = items.optJSONArray(i);
-                if (item!=null && !safeUrl(item.optString(0)).isEmpty()) pending.put(tab,item);
+                if (item!=null) {
+                    tab.pendingUrl = safeUrl(item.optString(0));
+                    tab.pendingTitle = item.optString(1,tab.pendingUrl);
+                }
             }
             int active = Math.max(0,Math.min(items.length()-1,state.optInt("active")));
             browser.select(browser.tabs.get(start+active));
@@ -124,15 +104,15 @@ final class Sessions {
     void show() {
         ArrayList<String> names = new ArrayList<>();
         for (Iterator<String> it=spaces.keys(); it.hasNext();) names.add(it.next());
-        AlertDialog.Builder dialog = new AlertDialog.Builder(browser).setTitle("Workspaces");
+        Sheet dialog = new Sheet(browser).setTitle("Workspaces");
         if (names.isEmpty()) dialog.setMessage("Save the current tabs together. Opening a workspace adds its tabs to this window.");
         else dialog.setItems(names.toArray(new String[0]),(d,i) -> {
             String name = names.get(i);
             JSONObject state = spaces.optJSONObject(name);
-            new AlertDialog.Builder(browser).setTitle(name)
+            new Sheet(browser).setTitle(name)
                 .setMessage("Add "+state.optJSONArray("tabs").length()+" tabs to this window?")
                 .setPositiveButton("Open",(a,b) -> restore(state))
-                .setNeutralButton("Delete",(a,b) -> new AlertDialog.Builder(browser)
+                .setNeutralButton("Delete",(a,b) -> new Sheet(browser)
                     .setTitle("Delete saved workspace?").setMessage(name)
                     .setPositiveButton("Delete",(dialog2,n) -> { spaces.remove(name); save(); })
                     .setNegativeButton("Cancel",null).show())
@@ -146,12 +126,12 @@ final class Sessions {
         EditText input = new EditText(browser);
         input.setSingleLine();
         input.setHint("Workspace name");
-        new AlertDialog.Builder(browser).setTitle("Save workspace")
+        new Sheet(browser).setTitle("Save workspace")
             .setMessage("Saves page titles and URLs locally on this device.").setView(input)
             .setPositiveButton("Save",(d,i) -> {
                 String name = input.getText().toString().trim();
                 if (name.isEmpty()) return;
-                if (spaces.has(name)) new AlertDialog.Builder(browser).setTitle("Replace "+name+"?")
+                if (spaces.has(name)) new Sheet(browser).setTitle("Replace "+name+"?")
                     .setPositiveButton("Replace",(a,b) -> store(name))
                     .setNegativeButton("Cancel",null).show();
                 else store(name);

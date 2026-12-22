@@ -1,7 +1,6 @@
 package local.rav;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -28,7 +27,7 @@ final class BrowserFiles {
     BrowserFiles(Browser browser) { this.browser = browser; }
 
     boolean choose(WebView view, ValueCallback<Uri[]> cb, FileChooserParams options) {
-        if (picking || browser.current!=view || browser.atHome.contains(view)
+        if (picking || browser.current.web!=view || browser.current.home || browser.deck.showing()
                 || (options.getMode()!=FileChooserParams.MODE_OPEN &&
                     options.getMode()!=FileChooserParams.MODE_OPEN_MULTIPLE)) return false;
         Intent select = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -62,7 +61,7 @@ final class BrowserFiles {
         picking = false;
         if (callback==null) return;
         List<Uri> selected = new ArrayList<>();
-        if (requester==browser.current && source!=null && source.equals(requester.getUrl())
+        if (requester==browser.current.web && !browser.current.home && source!=null && source.equals(requester.getUrl())
                 && status==Activity.RESULT_OK && data!=null) {
             ClipData clip = data.getClipData();
             if (clip==null) selected.add(data.getData());
@@ -74,7 +73,7 @@ final class BrowserFiles {
 
     void download(WebView tab, String url, String disposition, String type) {
         Uri target = Uri.parse(url);
-        if (browser.current!=tab || browser.atHome.contains(tab)) return;
+        if (browser.current.web!=tab || browser.current.home || browser.deck.showing()) return;
         if (!"https".equalsIgnoreCase(target.getScheme()) || target.getHost()==null || target.getUserInfo()!=null) {
             Toast.makeText(browser,"Only direct HTTPS downloads are supported",Toast.LENGTH_SHORT).show();
             return;
@@ -82,7 +81,7 @@ final class BrowserFiles {
         String name = URLUtil.guessFileName(url,disposition,type).replaceAll("[^a-zA-Z0-9._() -]","_");
         if (name.isEmpty() || name.startsWith(".") || name.length()>180) name = "rav-download";
         final String filename = name;
-        new AlertDialog.Builder(browser).setTitle("Download file?")
+        new Sheet(browser).setTitle("Download file?")
             .setMessage(filename+"\n"+target.getHost()+"\n\nAndroid will fetch this link without your browser cookies.")
             .setPositiveButton("Download",(d,n) -> {
                 try {
