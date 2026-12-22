@@ -230,6 +230,10 @@ QMenu::item {padding:8px 30px 8px 22px;border-radius:6px}
 QMenu::separator {height:1px;background:#354153;margin:5px}
 QPushButton {background:#31445b;padding:7px 14px;border-radius:7px}
 QPushButton:hover {background:#405670}
+QPushButton:disabled {background:#232b38; color:#8191a9}
+QCheckBox {spacing:9px;padding:6px 0}
+QComboBox {padding:8px 12px;background:#202a3a;border-radius:9px}
+QComboBox QAbstractItemView {background:#1b2332;color:#dfe6f3;selection-background-color:#355f83}
 QSplitter::handle {background:#354158}
 QProgressBar {border:none;background:#1c2332}
 QProgressBar::chunk {background:#92f4da}

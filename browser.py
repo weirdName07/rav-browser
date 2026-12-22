@@ -4,15 +4,16 @@ import time
 from pathlib import Path
 from urllib.parse import quote_plus
 
-from PySide6.QtCore import Qt, QUrl, QSettings, QSize, QStandardPaths
-from PySide6.QtGui import QShortcut, QIcon, QColor
+from PySide6.QtCore import Qt, QUrl, QSettings, QSize, QStandardPaths, QStringListModel, QTimer
+from PySide6.QtGui import QShortcut, QIcon, QColor, QDesktopServices
 from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineUrlRequestInterceptor, QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication, QWidget, QLabel, QTabBar, QSplitter, QStackedWidget, QListWidget, QListWidgetItem,
-    QMenu, QLineEdit, QProgressBar, QDialog, QPushButton, QInputDialog, QFileDialog, QMessageBox
+    QMenu, QLineEdit, QCompleter, QProgressBar, QDialog, QPushButton, QInputDialog, QFileDialog, QMessageBox
 )
 from features import Features, ENGINES, address_only, confirm, panel, description
+from bookmarks import read_bookmarks, write_bookmarks
 from ui import Home, box, icon, tool, Address, STYLE, ROOT, SHARED, DEFAULTS, MINT, WHITE
 
 BLOCKED = set((SHARED / "blocked.txt").read_text().split())
@@ -221,6 +222,16 @@ class Pane(QWidget):
         self.address = Address()
         self.address.setPlaceholderText(f"Search {browser.engine} or enter a URL")
         self.address.setMinimumWidth(60)
+        self.suggestion_model = QStringListModel(self)
+        self.suggestions = QCompleter(self.suggestion_model, self)
+        self.suggestions.setCaseSensitivity(Qt.CaseInsensitive)
+        self.suggestions.setFilterMode(Qt.MatchContains)
+        self.suggestions.setMaxVisibleItems(7)
+        self.address.setCompleter(self.suggestions)
+        self.address.textEdited.connect(self.suggest)
+        self.suggestions.popup().setStyleSheet(
+            "QListView{background:#172133;color:#e1e7f3;border:1px solid #324761;padding:6px}"
+            "QListView::item{padding:8px}QListView::item:selected{background:#324761}")
         self.address.returnPressed.connect(lambda: self.tab().open(self.address.text()))
         self.indicator = self.address.addAction(icon("search"), QLineEdit.LeadingPosition)
         self.indicator.triggered.connect(self.info)
@@ -388,6 +399,15 @@ class Pane(QWidget):
         self.reload_button.setIcon(icon("close" if t.progress < 100 else "reload"))
         self.progress.setValue(t.progress if page and t.progress < 100 else 0)
 
+    def suggest(self, text):
+        if not text.strip():
+            self.suggestions.popup().hide()
+            return
+        urls = dict.fromkeys([*reversed(self.browser.bookmarks), *reversed(self.browser.history)])
+        self.suggestion_model.setStringList(list(urls))
+        self.suggestions.setCompletionPrefix(text)
+        self.suggestions.complete()
+
     def location(self):
         self.address.setFocus()
         self.address.selectAll()
@@ -446,6 +466,7 @@ class Pane(QWidget):
         if not url.startswith(("https://","http://")):
             return
         marks = self.browser.bookmarks
+        url = address_only(url)
         if url in marks:
             del marks[url]
         else:
@@ -696,7 +717,7 @@ class Browser(Features, QWidget):
         data = self.bookmarks if marks else self.history
         dialog = QDialog(self)
         dialog.setWindowTitle("rav   /   " + ("Bookmarks" if marks else "Session history"))
-        dialog.resize(530, 480)
+        dialog.resize(640, 480)
         layout = box(dialog, gap=10, margins=(14,14,14,14))
         search = QLineEdit(placeholderText="Search titles and addresses")
         layout.addWidget(search)
@@ -724,11 +745,35 @@ class Browser(Features, QWidget):
                     p.closed.clear()
             populate()
         populate()
+        def transfer(importing):
+            try:
+                if importing:
+                    path, _ = QFileDialog.getOpenFileName(dialog, "Import bookmarks", "", "HTML (*.html *.htm)")
+                    if not path:
+                        return
+                    links = read_bookmarks(Path(path))
+                    additions = {url: title for url, title in links.items() if url not in data}
+                    if not additions:
+                        QMessageBox.information(dialog, "rav", "No new web bookmarks found.")
+                        return
+                    if confirm(dialog, "Import bookmarks", f"Add {len(additions)} web links? Folders are flattened. Existing bookmarks are kept."):
+                        data.update(additions)
+                        self.save()
+                        populate()
+                else:
+                    path, _ = QFileDialog.getSaveFileName(dialog, "Export bookmarks", "rav-bookmarks.html", "HTML (*.html)")
+                    if path:
+                        write_bookmarks(Path(path), data)
+            except OSError as error:
+                QMessageBox.warning(dialog, "rav", str(error))
         search.textChanged.connect(populate)
         items.itemActivated.connect(open_item)
         search.returnPressed.connect(open_item)
-        controls = box(horizontal=True)
+        controls = box(horizontal=True, gap=6)
         layout.addLayout(controls)
+        if marks:
+            controls.addWidget(QPushButton("Import HTML", clicked=lambda: transfer(True), autoDefault=False))
+            controls.addWidget(QPushButton("Export HTML", clicked=lambda: transfer(False), autoDefault=False))
         controls.addWidget(QPushButton("Remove" if marks else "Clear list", clicked=remove, autoDefault=False))
         controls.addStretch()
         controls.addWidget(QPushButton("Open in new tab", clicked=open_item, autoDefault=False))
@@ -747,17 +792,69 @@ class Browser(Features, QWidget):
         request.accept()
 
     def downloads_menu(self):
-        menu = QMenu(self)
-        if not self.downloads:
-            menu.addAction("No downloads this session").setEnabled(False)
-        for req in reversed(self.downloads):
-            status = req.state().name.removeprefix("Download")
-            label = f"{req.downloadFileName()}   ·   {status}"
-            if req.isFinished():
-                menu.addAction(label).setEnabled(False)
-            else:
-                menu.addAction(label + "   ·   Cancel", req.cancel)
-        menu.exec(self.cursor().pos())
+        dialog, layout = panel(self, "Downloads", 580)
+        items = QListWidget()
+        layout.addWidget(items)
+        details = description("")
+        layout.addWidget(details)
+        row = box(horizontal=True, gap=8)
+        layout.addLayout(row)
+        clear = QPushButton("Clear finished")
+        folder = QPushButton("Show folder")
+        pause = QPushButton("Pause")
+        cancel = QPushButton("Cancel")
+        row.addWidget(clear)
+        row.addStretch()
+        for button in (folder, pause, cancel):
+            row.addWidget(button)
+
+        def selected():
+            i = items.currentRow()
+            return self.downloads[-i-1] if 0 <= i < len(self.downloads) else None
+
+        def refresh():
+            if items.count() != len(self.downloads):
+                items.clear()
+                for req in reversed(self.downloads):
+                    items.addItem(QListWidgetItem(icon("download"), req.downloadFileName()))
+                items.setCurrentRow(0)
+            for i, req in enumerate(reversed(self.downloads)):
+                status = "Paused" if req.isPaused() else req.state().name.removeprefix("Download")
+                total = req.totalBytes()
+                amount = f"{req.receivedBytes()/1048576:.2f} MB"
+                if total > 0:
+                    amount += f"  /  {total/1048576:.2f} MB"
+                items.item(i).setText(f"{req.downloadFileName()}\n{status}    ·    {amount}")
+            req = selected()
+            folder.setEnabled(req is not None)
+            pause.setEnabled(req is not None and not req.isFinished())
+            pause.setText("Resume" if req and req.isPaused() else "Pause")
+            cancel.setEnabled(pause.isEnabled())
+            clear.setEnabled(any(d.isFinished() for d in self.downloads))
+            details.setText(req.downloadDirectory() if req else "No downloads selected.")
+
+        def clear_finished():
+            self.downloads = [d for d in self.downloads if not d.isFinished()]
+            refresh()
+
+        def toggle():
+            req = selected()
+            if req and not req.isFinished():
+                req.resume() if req.isPaused() else req.pause()
+                refresh()
+
+        folder.clicked.connect(lambda: selected() and QDesktopServices.openUrl(
+            QUrl.fromLocalFile(selected().downloadDirectory())))
+        cancel.clicked.connect(lambda: selected() and selected().cancel())
+        pause.clicked.connect(toggle)
+        clear.clicked.connect(clear_finished)
+        timer = QTimer(dialog, interval=400)
+        timer.timeout.connect(refresh)
+        refresh()
+        timer.start()
+        dialog.exec()
+        timer.stop()
+        dialog.deleteLater()
 
 
 if __name__ == "__main__":
