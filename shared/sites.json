@@ -1,0 +1,32 @@
+[
+  [
+    "YouTube",
+    "https://www.youtube.com/",
+    "video",
+    "#ff909f"
+  ],
+  [
+    "Gmail",
+    "https://mail.google.com/",
+    "mail",
+    "#ffcb95"
+  ],
+  [
+    "GitHub",
+    "https://github.com/",
+    "code",
+    "#c9bbff"
+  ],
+  [
+    "Wikipedia",
+    "https://www.wikipedia.org/",
+    "globe",
+    "#99e5ff"
+  ],
+  [
+    "Maps",
+    "https://maps.google.com/",
+    "map",
+    "#80efcb"
+  ]
+]

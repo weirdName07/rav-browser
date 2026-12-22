@@ -1,0 +1,593 @@
+import json
+import sys
+from pathlib import Path
+from urllib.parse import quote_plus
+
+from PySide6.QtCore import Qt, QUrl, QSettings, QSize, QStandardPaths
+from PySide6.QtGui import QShortcut, QIcon, QColor
+from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineUrlRequestInterceptor, QWebEnginePage
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QTabBar, QSplitter, QStackedWidget, QListWidget, QListWidgetItem,
+    QMenu, QLineEdit, QProgressBar, QDialog, QPushButton, QInputDialog, QFileDialog, QMessageBox
+)
+from ui import Home, box, icon, tool, Address, STYLE, ROOT, SHARED, DEFAULTS, MINT, WHITE
+
+BLOCKED = set((SHARED / "blocked.txt").read_text().split())
+
+
+def blocked(host):
+    host = host.lower().rstrip(".")
+    while host:
+        if host in BLOCKED:
+            return True
+        host = host.partition(".")[2]
+    return False
+
+
+def destination(text):
+    text = text.strip()
+    if not text:
+        return QUrl("about:blank")
+    if " " not in text and ("." in text or text.startswith(("https://", "http://", "localhost"))):
+        url = QUrl(text if "://" in text else "https://" + text)
+        if url.isValid() and url.scheme() in ("http", "https") and url.host():
+            return url
+    return QUrl("https://duckduckgo.com/?q=" + quote_plus(text))
+
+
+class Filter(QWebEngineUrlRequestInterceptor):
+    def interceptRequest(self, request):
+        if blocked(request.requestUrl().host()):
+            request.block(True)
+
+
+class Tab(QStackedWidget):
+    def __init__(self, pane):
+        super().__init__()
+        self.pane = pane
+        self.home = Home(pane.browser, self.open)
+        self.web = QWebEngineView()
+        self.web.page().setBackgroundColor(QColor("#101622"))
+        self.addWidget(self.home)
+        self.addWidget(self.web)
+        self.progress = 100
+        self.web.urlChanged.connect(self.changed)
+        self.web.titleChanged.connect(self.changed)
+        self.web.iconChanged.connect(self.changed)
+        self.web.loadStarted.connect(lambda: self.loading(1))
+        self.web.loadProgress.connect(self.loading)
+        self.web.loadFinished.connect(self.finished)
+        self.web.page().newWindowRequested.connect(self.popup)
+        self.web.page().windowCloseRequested.connect(self.close_requested)
+
+    def close_requested(self):
+        self.pane.close_tab(self.pane.index(self))
+
+    def popup(self, request):
+        if request.isUserInitiated():
+            new = self.pane.add()
+            new.setCurrentWidget(new.web)
+            request.openIn(new.web.page())
+
+    def url(self):
+        return self.web.url().toString() if self.currentWidget() == self.web else ""
+
+    def label(self):
+        return (self.web.title() or self.web.url().host() or "Loading…") if self.currentWidget() == self.web else "New tab"
+
+    def open(self, text):
+        if not text.strip():
+            return
+        self.pane.address.setModified(False)
+        self.setCurrentWidget(self.web)
+        self.web.setUrl(destination(text))
+        self.web.setFocus()
+        self.changed()
+
+    def changed(self):
+        self.pane.update_tab(self)
+
+    def loading(self, value):
+        self.progress = value
+        if self == self.pane.tab():
+            self.pane.refresh()
+
+    def finished(self, ok):
+        self.loading(100)
+        if ok and self.web.url().scheme() in ("http", "https"):
+            history = self.pane.browser.history
+            history[self.web.url().toString()] = self.web.title()
+            if len(history) > 500:
+                history.pop(next(iter(history)))
+
+
+class Pane(QWidget):
+    def __init__(self, browser):
+        super().__init__()
+        self.browser = browser
+        self.closed = []
+        self.setMinimumWidth(340)
+        layout = box(self)
+        strip = box(horizontal=True, gap=2, margins=(6,4,6,4))
+        layout.addLayout(strip)
+        self.side_button = tool(strip, "side", "Toggle vertical tabs", browser.rotate)
+        self.tabs = QTabBar()
+        self.tabs.setDrawBase(False)
+        self.tabs.setExpanding(False)
+        self.tabs.setMovable(True)
+        self.tabs.setTabsClosable(True)
+        self.tabs.setElideMode(Qt.ElideRight)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tabs.customContextMenuRequested.connect(self.tab_menu)
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.tabs.currentChanged.connect(self.switch)
+        self.tabs.tabMoved.connect(self.sync_list)
+        strip.addWidget(self.tabs)
+        tool(strip, "plus", "New tab   Ctrl+T", self.add)
+        strip.addStretch()
+        self.split_button = tool(strip, "split", "Toggle split view", browser.split)
+        tool(strip, "menu", "rav menu", self.menu)
+        toolbar = QWidget(objectName="toolbar")
+        layout.addWidget(toolbar)
+        nav = box(toolbar, True, 1, (7,5,7,5))
+        self.back_button = tool(nav, "back", "Back", self.back)
+        self.next_button = tool(nav, "forward", "Forward", self.forward)
+        self.reload_button = tool(nav, "reload", "Reload or stop", self.reload)
+        self.home_button = tool(nav, "home", "New tab page", self.home)
+        self.address = Address()
+        self.address.setPlaceholderText("Search DuckDuckGo or enter a URL")
+        self.address.setMinimumWidth(60)
+        self.address.returnPressed.connect(lambda: self.tab().open(self.address.text()))
+        self.indicator = self.address.addAction(icon("search"), QLineEdit.LeadingPosition)
+        self.indicator.triggered.connect(self.info)
+        self.star = self.address.addAction(icon("star"), QLineEdit.TrailingPosition)
+        self.star.triggered.connect(self.bookmark)
+        nav.addWidget(self.address, 1)
+        tool(nav, "book", "Bookmarks   Ctrl+Shift+O", lambda: browser.library(self, True))
+        self.download_button = tool(nav, "download", "Downloads   Ctrl+J", browser.downloads_menu)
+        self.progress = QProgressBar(textVisible=False)
+        self.progress.setFixedHeight(2)
+        layout.addWidget(self.progress)
+        content = box(horizontal=True)
+        layout.addLayout(content, 1)
+        self.side = QListWidget()
+        self.side.setFixedWidth(180)
+        self.side.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.side.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.side.customContextMenuRequested.connect(self.tab_menu)
+        self.side.currentRowChanged.connect(self.tabs.setCurrentIndex)
+        content.addWidget(self.side)
+        self.pages = QStackedWidget()
+        content.addWidget(self.pages, 1)
+        self.find_bar = QWidget()
+        find = box(self.find_bar, True, 4, (10,4,10,4))
+        self.query = QLineEdit(placeholderText="Find on page")
+        self.query.returnPressed.connect(self.find)
+        find.addWidget(self.query)
+        tool(find, "up", "Previous match", lambda: self.find(True))
+        tool(find, "down", "Next match", self.find)
+        tool(find, "close", "Close search", self.end_find)
+        layout.addWidget(self.find_bar)
+        self.find_bar.hide()
+        self.add()
+        self.orientation()
+
+    def resizeEvent(self, event):
+        wide = self.width() > 530
+        self.home_button.setVisible(wide)
+        self.download_button.setVisible(wide)
+        self.side.setFixedWidth(180 if wide else 110)
+
+    def tab(self):
+        return self.pages.currentWidget()
+
+    def view(self):
+        return self.tab().web
+
+    def index(self, tab):
+        return next((i for i in range(self.tabs.count()) if self.tabs.tabData(i) == tab), -1)
+
+    def add(self, url=""):
+        tab = Tab(self)
+        self.pages.addWidget(tab)
+        i = self.tabs.addTab(icon("mark"), "New tab")
+        self.tabs.setTabData(i, tab)
+        self.tabs.setCurrentIndex(i)
+        self.switch(i)
+        self.sync_list()
+        if url:
+            tab.open(url)
+        else:
+            self.location()
+        return tab
+
+    def switch(self, index):
+        tab = self.tabs.tabData(index)
+        if tab:
+            self.end_find()
+            self.pages.setCurrentWidget(tab)
+            self.side.setCurrentRow(index)
+            self.refresh(True)
+
+    def sync_list(self):
+        self.side.blockSignals(True)
+        self.side.clear()
+        for i in range(self.tabs.count()):
+            item = QListWidgetItem(self.tabs.tabIcon(i), self.tabs.tabText(i).replace("&&", "&"))
+            item.setToolTip(self.tabs.tabToolTip(i))
+            self.side.addItem(item)
+        self.side.setCurrentRow(self.tabs.currentIndex())
+        self.side.blockSignals(False)
+
+    def orientation(self):
+        vertical = self.browser.vertical
+        self.side.setVisible(vertical)
+        self.tabs.setVisible(not vertical)
+        self.side_button.setIcon(icon("side", MINT if vertical else WHITE))
+        self.sync_list()
+
+    def close_tab(self, i):
+        tab = self.tabs.tabData(i)
+        if not tab:
+            return
+        if tab.url() and tab.web.url().scheme() in ("http", "https"):
+            self.closed = (self.closed + [tab.url()])[-25:]
+        self.tabs.removeTab(i)
+        self.pages.removeWidget(tab)
+        tab.web.stop()
+        tab.deleteLater()
+        if not self.tabs.count():
+            self.add()
+        self.sync_list()
+
+    def reopen(self):
+        if self.closed:
+            self.add(self.closed.pop())
+
+    def update_tab(self, tab):
+        i = self.index(tab)
+        if i < 0:
+            return
+        self.tabs.setTabText(i, tab.label()[:32].replace("&", "&&"))
+        self.tabs.setTabToolTip(i, tab.url() or "New tab")
+        fav = tab.web.icon()
+        self.tabs.setTabIcon(i, fav if tab.url() and not fav.isNull() else icon("mark"))
+        self.sync_list()
+        if tab == self.tab():
+            self.refresh()
+
+    def refresh(self, force=False):
+        t = self.tab()
+        if not t:
+            return
+        url = t.url()
+        page = t.currentWidget() == t.web
+        if force or not self.address.isModified() or not self.address.hasFocus():
+            self.address.setText(url)
+        self.indicator.setIcon(icon("lock" if url.startswith("https://") else "globe" if page else "search"))
+        self.star.setVisible(url.startswith(("https://","http://")))
+        self.star.setIcon(icon("star", MINT if url in self.browser.bookmarks else WHITE))
+        self.back_button.setEnabled(page)
+        self.next_button.setEnabled(t.web.history().canGoForward() if page else bool(t.web.url().host()))
+        self.reload_button.setEnabled(page)
+        self.reload_button.setIcon(icon("close" if t.progress < 100 else "reload"))
+        self.progress.setValue(t.progress if page and t.progress < 100 else 0)
+
+    def location(self):
+        self.address.setFocus()
+        self.address.selectAll()
+
+    def home(self):
+        self.view().stop()
+        self.tab().setCurrentWidget(self.tab().home)
+        self.update_tab(self.tab())
+        self.refresh(True)
+        self.location()
+
+    def back(self):
+        if self.tab().currentWidget() == self.view():
+            if self.view().history().canGoBack():
+                self.view().back()
+            else:
+                self.home()
+
+    def forward(self):
+        if self.tab().currentWidget() == self.view():
+            self.view().forward()
+        elif self.view().url().host():
+            self.tab().setCurrentWidget(self.view())
+            self.update_tab(self.tab())
+
+    def reload(self):
+        if self.tab().progress < 100:
+            self.view().stop()
+        elif self.tab().url():
+            self.view().reload()
+
+    def info(self):
+        if self.tab().url():
+            QMessageBox.information(self, "Site address", self.view().url().toDisplayString())
+        else:
+            self.location()
+
+    def bookmark(self):
+        url = self.tab().url()
+        if not url.startswith(("https://","http://")):
+            return
+        marks = self.browser.bookmarks
+        if url in marks:
+            del marks[url]
+        else:
+            marks[url] = self.tab().label()
+        self.browser.save()
+
+    def start_find(self):
+        if self.tab().url():
+            self.find_bar.show()
+            self.query.setFocus()
+            self.query.selectAll()
+        else:
+            self.tab().home.search.setFocus()
+
+    def find(self, reverse=False):
+        self.view().findText(self.query.text(), QWebEnginePage.FindBackward if reverse else QWebEnginePage.FindFlags())
+
+    def end_find(self):
+        if not self.find_bar.isHidden():
+            self.view().findText("")
+            self.find_bar.hide()
+
+    def zoom(self, delta):
+        view = self.view()
+        view.setZoomFactor(max(.3, min(4, view.zoomFactor()+delta)) if delta else 1)
+
+    def tab_menu(self, pos):
+        i = self.side.indexAt(pos).row() if self.browser.vertical else self.tabs.tabAt(pos)
+        if i < 0:
+            return
+        tab = self.tabs.tabData(i)
+        menu = QMenu(self)
+        menu.addAction("Duplicate", lambda: self.add(tab.url()))
+        menu.addAction("Open in other pane", lambda: self.browser.other(self, tab.url()))
+        menu.addAction("Close tab", lambda: self.close_tab(self.index(tab)))
+        menu.addAction("Reopen closed tab", self.reopen).setEnabled(bool(self.closed))
+        menu.exec(self.cursor().pos())
+
+    def menu(self):
+        m = QMenu(self)
+        m.addAction(icon("plus"), "New tab    Ctrl+T", lambda: self.add())
+        m.addAction("Reopen closed tab    Ctrl+Shift+T", self.reopen).setEnabled(bool(self.closed))
+        m.addAction("Close tab    Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex()))
+        m.addSeparator()
+        m.addAction(icon("book"), "Bookmarks", lambda: self.browser.library(self, True))
+        m.addAction(icon("history"), "Session history    Ctrl+H", lambda: self.browser.library(self, False))
+        m.addAction(icon("download"), "Downloads    Ctrl+J", self.browser.downloads_menu)
+        m.addAction(icon("search"), "Find on page    Ctrl+F", self.start_find)
+        m.addAction(icon("copy"), "Copy address", lambda: QApplication.clipboard().setText(self.tab().url()))
+        m.addSeparator()
+        zoom = m.addMenu(f"Zoom    {self.view().zoomFactor():.0%}")
+        for name, delta in [("Zoom in",.1), ("Reset",0), ("Zoom out",-.1)]:
+            zoom.addAction(name, lambda checked=False, d=delta: self.zoom(d))
+        m.addAction("Full screen    F11", self.browser.fullscreen)
+        m.addAction("Horizontal tabs" if self.browser.vertical else "Vertical tabs", self.browser.rotate)
+        m.addAction("Toggle split view", self.browser.split)
+        m.exec(self.cursor().pos())
+
+
+class Browser(QWidget):
+    def __init__(self, settings=None):
+        super().__init__(objectName="shell")
+        self.setWindowTitle("rav")
+        self.setWindowIcon(QIcon(str(ROOT / "rav.ico")))
+        self.setStyleSheet(STYLE)
+        self.resize(1300, 840)
+        self.settings = settings or QSettings("rav", "Browser")
+        self.vertical = self.settings.value("vertical", False, type=bool)
+        self.scenic = self.settings.value("scenic", True, type=bool)
+        self.bookmarks = json.loads(self.settings.value("bookmarks", "{}"))
+        self.sites = json.loads(self.settings.value("sites", json.dumps(DEFAULTS)))
+        self.history = {}
+        self.downloads = []
+        layout = box(self)
+        self.splitter = QSplitter()
+        self.splitter.setChildrenCollapsible(False)
+        layout.addWidget(self.splitter)
+        self.panes = [Pane(self), Pane(self)]
+        for pane in self.panes:
+            self.splitter.addWidget(pane)
+        self.panes[1].hide()
+        self.active = self.panes[0]
+        self.active.location()
+        QApplication.instance().focusChanged.connect(self.focus_changed)
+        profile = QWebEngineProfile.defaultProfile()
+        self.interceptor = Filter(profile)
+        profile.setUrlRequestInterceptor(self.interceptor)
+        profile.downloadRequested.connect(self.download)
+        shortcuts = {
+            "Ctrl+T": lambda: self.active.add(),
+            "Ctrl+Shift+T": lambda: self.active.reopen(),
+            "Ctrl+W": lambda: self.active.close_tab(self.active.tabs.currentIndex()),
+            "Ctrl+L": lambda: self.active.location(),
+            "Ctrl+R": lambda: self.active.reload(),
+            "F5": lambda: self.active.reload(),
+            "Alt+Left": lambda: self.active.back(),
+            "Alt+Right": lambda: self.active.forward(),
+            "Alt+Home": lambda: self.active.home(),
+            "Ctrl+D": lambda: self.active.bookmark(),
+            "Ctrl+Shift+O": lambda: self.library(self.active, True),
+            "Ctrl+H": lambda: self.library(self.active, False),
+            "Ctrl+J": self.downloads_menu,
+            "Ctrl+F": lambda: self.active.start_find(),
+            "Ctrl+Tab": lambda: self.cycle(1),
+            "Ctrl+Shift+Tab": lambda: self.cycle(-1),
+            "Ctrl+=": lambda: self.active.zoom(.1),
+            "Ctrl++": lambda: self.active.zoom(.1),
+            "Ctrl+-": lambda: self.active.zoom(-.1),
+            "Ctrl+0": lambda: self.active.zoom(0),
+            "F11": self.fullscreen,
+            "Escape": self.escape,
+        }
+        for key, action in shortcuts.items():
+            QShortcut(key, self, activated=action)
+
+    def cycle(self, delta):
+        tabs = self.active.tabs
+        tabs.setCurrentIndex((tabs.currentIndex()+delta) % tabs.count())
+
+    def escape(self):
+        pane = self.active
+        if pane.find_bar.isVisible():
+            pane.end_find()
+        elif self.isFullScreen():
+            self.showNormal()
+        else:
+            pane.refresh(True)
+            pane.view().stop()
+
+    def fullscreen(self):
+        self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    def focus_changed(self, old, new):
+        for pane in self.panes:
+            if new and pane.isAncestorOf(new):
+                self.active = pane
+
+    def rotate(self):
+        self.vertical = not self.vertical
+        for pane in self.panes:
+            pane.orientation()
+        self.settings.setValue("vertical", self.vertical)
+
+    def split(self):
+        right = self.panes[1]
+        opening = right.isHidden()
+        right.setVisible(opening)
+        if opening:
+            self.splitter.setSizes([1,1])
+        for pane in self.panes:
+            pane.split_button.setIcon(icon("split", MINT if opening else WHITE))
+        self.active = right if opening else self.panes[0]
+        self.active.location()
+
+    def other(self, source, url):
+        if self.panes[1].isHidden():
+            self.split()
+        target = self.panes[1] if source == self.panes[0] else self.panes[0]
+        if target.tab().url():
+            target.add(url)
+        else:
+            target.tab().open(url)
+
+    def save(self, rebuild=False):
+        self.settings.setValue("bookmarks", json.dumps(self.bookmarks))
+        self.settings.setValue("sites", json.dumps(self.sites))
+        self.settings.setValue("scenic", self.scenic)
+        for pane in self.panes:
+            pane.refresh()
+            if rebuild:
+                for i in range(pane.pages.count()):
+                    pane.pages.widget(i).home.rebuild()
+
+    def add_site(self):
+        text, ok = QInputDialog.getText(self, "rav", "Shortcut URL")
+        if ok and text.strip():
+            url = destination(text)
+            name, ok = QInputDialog.getText(self, "rav", "Shortcut name", text=url.host())
+            if ok and name.strip():
+                self.sites = [[name.strip(), url.toString(), "globe", MINT]] + [
+                    site for site in self.sites if site[1] != url.toString()]
+                self.save(True)
+
+    def remove_site(self, url):
+        self.sites = [site for site in self.sites if site[1] != url]
+        self.save(True)
+
+    def reset_sites(self):
+        self.sites = DEFAULTS.copy()
+        self.save(True)
+
+    def toggle_scene(self):
+        self.scenic = not self.scenic
+        self.save(True)
+
+    def library(self, pane, marks):
+        data = self.bookmarks if marks else self.history
+        dialog = QDialog(self)
+        dialog.setWindowTitle("rav   /   " + ("Bookmarks" if marks else "Session history"))
+        dialog.resize(530, 480)
+        layout = box(dialog, gap=10, margins=(14,14,14,14))
+        search = QLineEdit(placeholderText="Search titles and addresses")
+        layout.addWidget(search)
+        items = QListWidget()
+        layout.addWidget(items)
+        def populate():
+            items.clear()
+            for url, title in reversed(data.items()):
+                if search.text().casefold() in (title+" "+url).casefold():
+                    item = QListWidgetItem((title or url)[:65]+"\n"+url)
+                    item.setData(Qt.UserRole, url)
+                    items.addItem(item)
+            items.setCurrentRow(0)
+        def open_item():
+            if items.currentItem():
+                pane.add(items.currentItem().data(Qt.UserRole))
+                dialog.accept()
+        def remove():
+            if marks and items.currentItem():
+                data.pop(items.currentItem().data(Qt.UserRole), None)
+                self.save()
+            elif not marks:
+                data.clear()
+                for p in self.panes:
+                    p.closed.clear()
+            populate()
+        populate()
+        search.textChanged.connect(populate)
+        items.itemActivated.connect(open_item)
+        search.returnPressed.connect(open_item)
+        controls = box(horizontal=True)
+        layout.addLayout(controls)
+        controls.addWidget(QPushButton("Remove" if marks else "Clear list", clicked=remove, autoDefault=False))
+        controls.addStretch()
+        controls.addWidget(QPushButton("Open in new tab", clicked=open_item, autoDefault=False))
+        dialog.exec()
+
+    def download(self, request):
+        directory = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        target, _ = QFileDialog.getSaveFileName(self, "rav   /   Save download",
+            str(Path(directory) / Path(request.suggestedFileName()).name))
+        if not target:
+            request.cancel()
+            return
+        request.setDownloadDirectory(str(Path(target).parent))
+        request.setDownloadFileName(Path(target).name)
+        self.downloads.append(request)
+        request.accept()
+
+    def downloads_menu(self):
+        menu = QMenu(self)
+        if not self.downloads:
+            menu.addAction("No downloads this session").setEnabled(False)
+        for req in reversed(self.downloads):
+            status = req.state().name.removeprefix("Download")
+            label = f"{req.downloadFileName()}   ·   {status}"
+            if req.isFinished():
+                menu.addAction(label).setEnabled(False)
+            else:
+                menu.addAction(label + "   ·   Cancel", req.cancel)
+        menu.exec(self.cursor().pos())
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("rav.browser.desktop")
+    app = QApplication(sys.argv)
+    app.setApplicationName("rav")
+    app.setWindowIcon(QIcon(str(ROOT / "rav.ico")))
+    app.setStyle("Fusion")
+    window = Browser()
+    window.show()
+    sys.exit(app.exec())

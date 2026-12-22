@@ -1,0 +1,15 @@
+doubleclick.net
+googlesyndication.com
+googleadservices.com
+google-analytics.com
+googletagmanager.com
+connect.facebook.net
+hotjar.com
+scorecardresearch.com
+adsrvr.org
+adnxs.com
+taboola.com
+outbrain.com
+clarity.ms
+amazon-adsystem.com
+segment.io
