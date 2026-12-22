@@ -1,0 +1,38 @@
+apply plugin: 'com.android.application'
+android {
+    namespace 'local.rav'
+    compileSdk 36
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    defaultConfig {
+        applicationId 'local.lumen'
+        minSdk 26
+        targetSdk 36
+        versionCode 2
+        versionName '0.2'
+    }
+    sourceSets.main.assets.srcDirs = ['../../shared']
+}
+
+
+def vectors = layout.buildDirectory.dir('generated/rav/res')
+android.sourceSets.main.res.srcDir(vectors)
+def generateIcons = tasks.register("generateIcons") {
+    def icons = file('../../shared/icons.json')
+    inputs.file(icons)
+    outputs.dir(vectors)
+    doLast {
+        def out = new File(vectors.get().asFile, "drawable")
+        out.mkdirs()
+        new groovy.json.JsonSlurper().parse(icons).each { key, path ->
+            new File(out, "ic_${key}.xml").text = """<vector xmlns:android="http://schemas.android.com/apk/res/android"
+                android:width="22dp" android:height="22dp" android:viewportWidth="24" android:viewportHeight="24">
+                <path android:pathData="${path}" android:strokeColor="#FFFFFF"
+                android:strokeWidth="${key == 'menu' ? 3.6 : 1.8}" android:strokeLineJoin="round" android:strokeLineCap="round"/>
+                </vector>"""
+        }
+    }
+}
+preBuild.dependsOn(generateIcons)
