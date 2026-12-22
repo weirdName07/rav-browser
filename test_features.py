@@ -41,6 +41,14 @@ def close(window):
 assert address_only("https://user:pass@example.org/p?x=1#frag") == "https://example.org/p?x=1#frag"
 assert address_only("javascript:1") == ""
 assert destination("a & b", "Google").toEncoded().endsWith(b"a+%26+b")
+from bookmarks import read_bookmarks, write_bookmarks
+html = root / "bookmarks.html"
+html.write_text('<A HREF="javascript:void(0)">skip</A><a href="file:///example">ignore</a>'
+                '<a href="https://example.test/a?x=1&amp;y=2">A &amp; B</a>')
+links = read_bookmarks(html)
+assert links == {"https://example.test/a?x=1&y=2": "A & B"}
+write_bookmarks(html, links)
+assert read_bookmarks(html) == links
 config.setValue("persistent", True)
 config.setValue("resume", True)
 window = Browser(config, profile_path=root)

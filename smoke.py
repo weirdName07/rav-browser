@@ -91,6 +91,8 @@ from PySide6.QtTest import QTest
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
+        if self.path == "/download":
+            self.send_header("Content-Disposition", 'attachment; filename="test.txt"')
         self.send_header("Content-Type", "text/html")
         self.end_headers()
         try:
@@ -128,6 +130,21 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     pane.close_tab(0)
     pane.reopen()
     wait_for(lambda: pane.tab().url() == base+"/second" and pane.tab().progress == 100)
+    # Trigger a real Chromium download into temporary storage.
+    from PySide6.QtWidgets import QFileDialog
+    from pathlib import Path
+    from unittest.mock import patch
+    target = Path(temp.name) / "test.txt"
+    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+        pane.view().page().download(QUrl(base+"/download"))
+        wait_for(lambda: window.downloads and window.downloads[0].isFinished())
+    assert b"/download" in target.read_bytes()
+    QTimer.singleShot(100, lambda: app.activeModalWidget().reject())
+    window.downloads_menu()
+    pane.address.setText("first")
+    pane.suggest("first")
+    assert pane.suggestions.completionCount() == 1
+    pane.suggestions.popup().hide()
     server.shutdown()
 window.close()
 settings.sync()
