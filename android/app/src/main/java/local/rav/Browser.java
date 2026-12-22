@@ -95,6 +95,11 @@ public class Browser extends Activity {
         root.setBackgroundColor(NIGHT);
         root.setFocusableInTouchMode(true);
         root.setOnApplyWindowInsetsListener((v,i) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets bars = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(bars.left,bars.top,bars.right,bars.bottom);
+                return i;
+            }
             v.setPadding(i.getSystemWindowInsetLeft(), i.getSystemWindowInsetTop(),
                 i.getSystemWindowInsetRight(), i.getSystemWindowInsetBottom());
             return i;
@@ -172,7 +177,10 @@ public class Browser extends Activity {
         e.setOnEditorActionListener((v,id,event) -> {
             if (event == null || event.getAction()==KeyEvent.ACTION_DOWN) {
                 String value = v.getText().toString().trim();
-                if (!value.isEmpty()) navigate(destination(value));
+                if (!value.isEmpty()) {
+                    if (v!=address) v.setText("");
+                    navigate(destination(value));
+                }
             }
             return true;
         });
@@ -209,7 +217,7 @@ public class Browser extends Activity {
         brand.addView(logo,dp(48),dp(48));
         TextView word = label("rav",46,Color.WHITE);
         word.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-        word.setLetterSpacing(-0.055f);
+        word.setLetterSpacing(-0.02f);
         word.setPadding(dp(10),0,0,dp(5));
         brand.addView(word);
         group.addView(brand);
@@ -226,13 +234,10 @@ public class Browser extends Activity {
         LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-1,dp(54));
         bounds.setMargins(dp(20),dp(18),dp(20),dp(18));
         group.addView(search,bounds);
-        HorizontalScrollView links = new HorizontalScrollView(this);
-        links.setHorizontalScrollBarEnabled(false);
-        links.setFillViewport(true);
-        group.addView(links,-1,-2);
-        LinearLayout tiles = row(false);
-        tiles.setPadding(dp(12),0,dp(12),0);
-        links.addView(tiles,-2,-2);
+        GridLayout tiles = new GridLayout(this);
+        int width = getResources().getConfiguration().screenWidthDp;
+        tiles.setColumnCount(width >= 530 ? 6 : 3);
+        group.addView(tiles,-2,-2);
         for (int i=0;i<=sites.length();i++) {
             JSONArray site = sites.optJSONArray(i);
             final int index = i;
@@ -256,8 +261,10 @@ public class Browser extends Activity {
                     .setNegativeButton("Cancel",null).show();
                 return true;
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(68),dp(68));
-            lp.setMargins(dp(3),0,dp(3),0);
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.width = dp(width < 340 ? 72 : 78);
+            lp.height = dp(68);
+            lp.setMargins(dp(4),dp(4),dp(4),dp(4));
             tiles.addView(tile,lp);
         }
         ImageButton edit = new ImageButton(this);
@@ -272,6 +279,12 @@ public class Browser extends Activity {
         FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(dp(42),dp(42),Gravity.END|Gravity.BOTTOM);
         corner.setMargins(0,0,dp(14),dp(14));
         layer.addView(edit,corner);
+    }
+
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        buildHome();
+        if (atHome.contains(current)) showHome();
     }
 
     void addSite() {
