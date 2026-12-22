@@ -1,4 +1,4 @@
-# rav 0.4 feature coverage
+# rav 0.5 feature coverage
 
 This is a comparison of specific workflows. A browser that can render a website still needs its own tab manager, history, permission UI, extension support and update system.
 
@@ -11,7 +11,8 @@ This is a comparison of specific workflows. A browser that can render a website 
 | Files | Native upload picker, downloads with progress controls and save page as PDF | Document picker, confirmed direct HTTPS downloads, Android print service and Save PDF |
 | Bookmarks | Star, search, delete, import and export HTML | Star, list and unstar |
 | Profiles | Temporary by default, opt-in persistent profile, isolated private windows | One WebView profile with site storage |
-| Privacy | Selected domain blocking, prompts for camera, microphone and location, permission reset and clearing controls | Selected domain blocking, third-party cookies off, data clearing controls |
+| Ad blocking | Network and page filtering, video rules and per-tab shield | Same rules and per-tab controls in the menu |
+| Privacy | Prompts for camera, microphone and location, permission reset and clearing controls | Third-party cookies off, data clearing controls |
 | Extensions | Load trusted unpacked Manifest V3 folders in a persistent profile for this session | No extension manager |
 | Performance | Optional background suspension, shared home page per pane, incremental sidebar updates and deferred web views | Deferred web views, asynchronous engine startup, recycled preview cards and background wallpaper decoding |
 | Inspection | DevTools via F12 | No built-in network panel |
@@ -23,6 +24,14 @@ The desktop suites exercise Qt with temporary settings, a loopback HTTP server a
 The Android smoke script covers creating and closing tabs, switching layouts, filtering to an empty result and back, empty session history, saving and appending a workspace, enabling session recovery and restarting the activity process. It uses blank tabs. Separate emulator checks covered an incoming HTTPS page, a captured preview, history, tab filtering by domain and a swipe on the bottom toolbar.
 
 Manual checks still needed include large workspaces, real-site authentication and uploads, camera and microphone hardware, streaming media, file downloads requiring authorization, printer integration, long-running memory use and physical Android devices.
+
+## Ad blocking checks
+
+The 0.5 snapshot has 6,571 unique hosts. The network filter checks subresources, including frames, against hosts and path patterns. It ignores query values, bodies and top-level navigation. The page script hides matching elements as the DOM changes. On YouTube it looks for a visible skip control while the player is showing an ad. It can advance a short, fully seekable clip when the player marks it as advertising. Older Android WebViews without document-start support get page cleanup in the top frame after loading. Page changes, cached resources, server-inserted ads and creator sponsorships can limit coverage. If content is hidden incorrectly, pause filtering for that tab.
+
+- Run `python test_adblock.py` in the Windows virtual environment. A local server checks which requests arrive. The test also covers dynamic slots, normal content, pause and resume, independent tabs, repeated skip controls and simulated seekable and live timelines.
+- On a disposable emulator with the debug APK installed, build `assembleDebugAndroidTest`, install the test APK and run `adb shell am instrument -w local.lumen.test/local.rav.AdBlockTest`. This starts the activity and uses a synthetic document to exercise network blocking and the actual WebView page script.
+- Live checks confirmed the Windows script was active on YouTube and a public video played in Android WebView. The skip checks used controlled player layouts. The live checks do not establish an ad removal rate.
 
 ## Performance checks
 

@@ -2,9 +2,15 @@
 
 A personal browser built on Chromium through Qt WebEngine for Windows and System WebView for Android. The new tab artwork and icons ship with the app. No account, model, or API key is needed.
 
-See [platform coverage and known gaps](docs/coverage.md) for the features and test scope in 0.4, including [local timing results](docs/coverage.md#performance-checks).
+See [platform coverage and known gaps](docs/coverage.md) for the features and test scope in 0.5, including [earlier timing results](docs/coverage.md#performance-checks).
 
 ![rav on Windows](docs/windows.png)
+
+## Ad blocking
+
+New and restored tabs start with filtering on. On Windows, select the [address bar shield](docs/windows-shield.png). On Android, open **⋮ → [Ad blocking](docs/android-shield.png)** on a website. If a player or sign-in form breaks, select **Pause for this tab**. Pausing or resuming reloads the page and affects that tab until you change it again or close the tab. The counter includes blocked network requests over the tab's lifetime. It excludes hidden elements and skipped videos.
+
+The filter matches requests for embedded resources against local host and path rules, hides common ad slots and sponsored YouTube cards, and tries to skip marked video ads. Some ads will remain, especially sponsorships recorded into a video and ads delivered inside the content stream. See [filter behavior and tests](docs/coverage.md#ad-blocking-checks).
 
 ## Windows
 
@@ -73,8 +79,12 @@ Use **Settings** to choose a search engine, enable startup restore or clear brow
 - The default desktop profile is off the record. Explicit downloads remain on disk. Android WebView can retain site data and cookies between launches. Clear the app's storage in Android settings to erase them along with saved preferences.
 - Android keeps up to 18 small page previews in memory. Closing a tab or clearing browsing data drops its preview. After a restart, a restored background tab shows a placeholder until you visit it.
 - Each client keeps up to 500 distinct history entries in memory. Clearing the list also clears the recently closed list. The separate Android data-clearing action also clears open tabs’ back stacks.
-- Submitted queries go to your chosen search provider, initially DuckDuckGo. Desktop accepts explicit HTTP addresses. Android uses HTTPS and disables third-party cookies. The small [domain list](shared/blocked.txt) only blocks selected hosts. Rebuild the APK after changing shared assets.
+- Submitted queries go to your chosen search provider, initially DuckDuckGo. Desktop accepts explicit HTTP addresses. Android uses HTTPS and disables third-party cookies. The filter runs locally and makes no remote lookups.
 - This is an experimental browser. Keep Qt WebEngine and Android System WebView updated. Avoid sensitive accounts while testing. Cross-device sync, full extension compatibility and browser parity remain open.
+
+### Filter data
+
+The [bundled hosts](shared/adaway.txt) are adapted from [AdAway](https://github.com/AdAway/adaway.github.io) by Kicelo, Dominik Schuermann and [other contributors](https://github.com/AdAway/adaway.github.io/commits/master) under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The importer removes loopback mappings and localhost, normalizes, sorts and deduplicates the names. rav also matches their subdomains. To refresh the snapshot, download the [upstream hosts file](https://raw.githubusercontent.com/AdAway/adaway.github.io/master/hosts.txt), run `python tools/update_adaway.py path/to/hosts.txt` and review the changes. The app ships its own [additional hosts](shared/blocked.txt), [path rules](shared/ad-paths.txt) and [page script](shared/adblock.js). Rebuild the APK after changing shared assets.
 
 ## Tests and contributions
 
