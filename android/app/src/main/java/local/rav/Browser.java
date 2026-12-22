@@ -12,6 +12,11 @@ import android.view.*;
 import android.view.inputmethod.*;
 import android.webkit.*;
 import android.widget.*;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewOutcomeReceiver;
+import androidx.webkit.WebViewStartUpResult;
+import androidx.webkit.WebViewStartupException;
+import androidx.webkit.WebViewStartUpConfig;
 import org.json.*;
 import java.io.*;
 import java.util.*;
@@ -210,6 +215,14 @@ public class Browser extends Activity {
         }
         if (!sessions.startup()) newTab();
         acceptLink(getIntent());
+        // Let the first frame render before starting the process-wide WebView engine.
+        if (current.web==null) root.postOnAnimationDelayed(() -> {
+            if (isDestroyed() || isFinishing() || current.web!=null) return;
+            WebViewStartUpConfig config=new WebViewStartUpConfig.Builder(
+                task -> new Thread(task,"rav-web-start").start()).build();
+            WebViewOutcomeReceiver<WebViewStartUpResult,WebViewStartupException> ready=result -> {};
+            WebViewCompat.startUpWebView(getApplicationContext(),config,ready);
+        },200);
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
             android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::systemBack);
     }
