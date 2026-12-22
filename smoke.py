@@ -23,7 +23,7 @@ window.show()
 app.processEvents()
 window.grab().save("preview.png")
 assert not window.windowIcon().isNull()
-assert QWebEngineProfile.defaultProfile().isOffTheRecord()
+assert window.profile.isOffTheRecord()
 pane = window.active
 first = pane.tab()
 pane.add()
