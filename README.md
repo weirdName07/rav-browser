@@ -2,6 +2,8 @@
 
 A personal browser built on Chromium through Qt WebEngine for Windows and System WebView for Android. The new tab artwork and icons ship with the app. No account, model, or API key is needed.
 
+See [platform coverage and known gaps](docs/coverage.md) for the features and test scope in 0.3.
+
 ![rav on Windows](docs/windows.png)
 
 ## Windows
@@ -16,11 +18,17 @@ python -m venv .venv
 
 Double-click **rav.cmd** for subsequent launches. To build **rav.exe** with the custom icon, run **build-icon.ps1** from PowerShell. The launcher uses the local virtual environment. Keep it in the project folder. The script also regenerates the Windows ICO and Android launcher artwork from [rav.svg](shared/rav.svg).
 
-The tab strip supports drag to reorder and a right-click menu. Use the sidebar icon for vertical tabs and the split icon for a second independent pane. Hidden panes keep their tabs running. Right-click a start page shortcut to remove it. The pencil toggles the wallpaper or restores the default shortcuts.
+The tab strip supports drag to reorder and a right-click menu. Right-click a tab to pin, mute, duplicate or group it. Search group names with Ctrl+K. Groups are local to a pane and can be muted together. Use the sidebar icon for vertical tabs and the split icon for a second independent pane. Hidden panes keep their tabs open. Optional memory saving lets Qt freeze or discard eligible background pages. Right-click a start page shortcut to remove it. The pencil toggles the wallpaper or restores the default shortcuts.
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+L | Select address |
+| Ctrl+L | Select address with local URL suggestions |
+| Ctrl+Shift+N | Open an isolated private window |
+| Ctrl+K or Ctrl+Shift+A | Search both panes, bookmarks and session history |
+| Ctrl+Shift+S | Save or open a workspace |
+| Ctrl+, | Search engine, storage, session restore and memory settings |
+| Ctrl+1 through Ctrl+8 / Ctrl+9 | Select tab by position or jump to the last |
+| Ctrl+P / F12 | Save page as PDF or open Developer Tools |
 | Ctrl+T / Ctrl+W / Ctrl+Shift+T | New, close or reopen tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next or previous tab |
 | Alt+Left / Alt+Right | Back or forward |
@@ -29,6 +37,12 @@ The tab strip supports drag to reorder and a right-click menu. Use the sidebar i
 | Ctrl+F | Find on page |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Zoom in, out or reset |
 | F11 | Toggle full screen |
+
+### Moving from another browser
+
+Export bookmarks as HTML in your current browser. Open **Bookmarks → Import HTML** in rav. The import keeps HTTP and HTTPS links and flattens folders. Existing entries with matching URLs stay intact. **Export HTML** writes a local file.
+
+Enable **Keep sign-ins and site storage** in Settings and restart to use a persistent Qt profile. Turning it off returns to temporary browsing on the next launch and leaves the previous profile on disk. **Extensions → Load folder** accepts trusted unpacked Manifest V3 extensions for the current session. Some APIs and store integrations are unavailable. A private window has a separate temporary profile with temporary bookmarks and shortcuts. Explicit file downloads and exported files remain on disk.
 
 ## Android
 
@@ -44,16 +58,21 @@ Install **android/app/build/outputs/apk/debug/app-debug.apk** on Android 8 or ne
 
 Tap the tab count to switch tabs or hold it to close the current tab. The menu includes recently closed pages, bookmarks, session history, find, share and copy. Use Add on the new tab page to save a shortcut. Hold a shortcut to remove it. Tap the pencil to toggle the wallpaper.
 
+Use **Settings** to choose a search engine, enable startup restore or clear browsing data. Open **Workspaces** to save a set of tabs, then select a saved name to append or delete it. Android downloads use the system download manager and send no WebView cookies. Direct HTTPS files work best. Android 8 and 9 save into app-specific Downloads. Long-press HTTPS links for open, copy or share actions.
+
 ## Storage and boundaries
 
-- Bookmarks, shortcuts and appearance settings persist locally without additional encryption. Saved URLs may include sensitive query parameters.
-- The desktop profile is off the record. Explicit downloads remain on disk. Android WebView can retain site data and cookies between launches. Clear the app's storage in Android settings to erase them along with saved preferences.
-- Each client keeps up to 500 distinct history entries in memory. Clearing the list also clears the recently closed list. Open tabs keep their back and forward stacks.
-- Search terms go to DuckDuckGo. Desktop accepts explicit HTTP addresses. Android uses HTTPS and disables third-party cookies. The small [domain list](shared/blocked.txt) only blocks selected hosts. Rebuild the APK after changing shared assets.
-- This is an experimental browser. Keep Qt WebEngine and Android System WebView updated. Avoid sensitive accounts while testing. Extension support, cross-device sync and full browser parity are outside this build.
+- Bookmarks, shortcuts, named workspaces and appearance settings persist locally without additional app encryption. Automatic snapshots are opt-in. Saved titles and URLs may include sensitive query parameters. Turning off startup restore removes its snapshot and leaves named workspaces alone.
+- Snapshots restore web addresses, not form text, scroll position or back stacks. Active pages reload and background addresses wait for selection. Opening a named workspace adds tabs to the current window.
+- The default desktop profile is off the record. Explicit downloads remain on disk. Android WebView can retain site data and cookies between launches. Clear the app's storage in Android settings to erase them along with saved preferences.
+- Each client keeps up to 500 distinct history entries in memory. Clearing the list also clears the recently closed list. The separate Android data-clearing action also clears open tabs’ back stacks.
+- Submitted queries go to your chosen search provider, initially DuckDuckGo. Desktop accepts explicit HTTP addresses. Android uses HTTPS and disables third-party cookies. The small [domain list](shared/blocked.txt) only blocks selected hosts. Rebuild the APK after changing shared assets.
+- This is an experimental browser. Keep Qt WebEngine and Android System WebView updated. Avoid sensitive accounts while testing. Cross-device sync, full extension compatibility and browser parity remain open.
 
 ## Tests and contributions
 
-Run `.\.venv\Scripts\python.exe smoke.py` on Windows. It uses temporary settings, an offscreen window and a loopback web server. It writes an ignored **preview.png**. Build the debug APK separately to verify Android compilation and resource packaging.
+Run `.\.venv\Scripts\python.exe smoke.py` on Windows. It uses temporary settings, an offscreen window and a loopback web server. It writes an ignored **preview.png**. Set the environment variable **RAV_TEST_WINDOWS** to **1** to test with the native Windows backend instead. Run `.\.venv\Scripts\python.exe test_features.py` for the profile, bookmark format, extension and workspace checks.
+
+Build the debug APK and install it on a fresh disposable English-language emulator. With ANDROID_HOME set, run `python android/smoke_android.py emulator-5554` using its actual serial. The test changes the emulator's rav settings, creates a workspace and force-stops rav to verify startup restoration. Use `--port` to select a dedicated ADB server.
 
 Use feature branches for implementation and test branches for experiments. Commit related changes together. Keep build outputs, credentials and device data out of the repository.
