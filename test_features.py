@@ -85,11 +85,17 @@ p = window.active
 p.tab().setCurrentWidget(p.view())
 p.view().setHtml("<title>Local</title><p>rav</p>", QUrl("https://local.test/first"))
 wait(lambda: "https://local.test/first" in window.history)
+p.set_group(p.tab(), "Reference")
 p.pin(p.tab())
 p.view().page().setAudioMuted(True)
 p.add()
 window.split()
 window.panes[1].add()
+window.enter_media(window.panes[1].tab(), "example.test")
+assert window.media_exit.isVisible() and window.panes[0].isHidden()
+assert window.snapshot()["split"]
+window.escape()
+assert window.panes[0].isVisible() and window.panes[1].toolbar.isVisible()
 window.checkpoint()
 saved = json.loads(config.value("lastSession"))
 assert saved["panes"][0]["tabs"][0]["muted"]
@@ -120,13 +126,14 @@ assert not restored.panes[1].isHidden()
 p = restored.panes[0]
 assert p.tabs.count() == 2
 inactive = p.tabs.tabData(0)
+assert inactive.group == "Reference"
 assert inactive.pending == "https://local.test/first"
 assert inactive.web.url().isEmpty() and inactive.pinned and inactive.web.page().isAudioMuted()
 restored.restore(restored.workspaces["Research"])
 assert p.tabs.count()==4 and restored.panes[1].tabs.count()==4
 def check_jump():
     dialog = app.activeModalWidget()
-    dialog.findChild(QLineEdit).setText("local.test")
+    dialog.findChild(QLineEdit).setText("reference")
     count = dialog.findChild(QListWidget).count()
     dialog.reject()
     assert count == 2

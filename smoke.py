@@ -1,8 +1,9 @@
 import os
 import tempfile
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
-os.environ["QT_QUICK_BACKEND"] = "software"
-os.environ["QT_OPENGL"] = "software"
+if not os.environ.get("RAV_TEST_WINDOWS"):
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    os.environ["QT_QUICK_BACKEND"] = "software"
+    os.environ["QT_OPENGL"] = "software"
 from browser import QApplication, Browser, blocked, destination, QWebEngineProfile
 from PySide6.QtCore import QTimer, QEventLoop, QSettings, QUrl
 
@@ -19,9 +20,13 @@ app.setStyle("Fusion")
 temp = tempfile.TemporaryDirectory()
 settings = QSettings(temp.name+"/test.ini", QSettings.IniFormat)
 window = Browser(settings)
+if os.environ.get("RAV_TEST_WINDOWS"):
+    from PySide6.QtCore import Qt
+    window.setAttribute(Qt.WA_DontShowOnScreen)
 window.show()
 app.processEvents()
-window.grab().save("preview.png")
+if not os.environ.get("RAV_TEST_WINDOWS"):
+    window.grab().save("preview.png")
 assert not window.windowIcon().isNull()
 assert window.profile.isOffTheRecord()
 pane = window.active
