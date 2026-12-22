@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+.gradle/
+build/
+local.properties
+.idea/
+*.exe
+*.apk
+*.jks
+*.keystore
+.env
+.env.*
+*.log
+preview.png
+*.user
+*.iml
