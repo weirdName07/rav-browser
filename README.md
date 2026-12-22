@@ -18,6 +18,8 @@ python -m venv .venv
 
 Double-click **rav.cmd** for subsequent launches. To build **rav.exe** with the custom icon, run **build-icon.ps1** from PowerShell. The launcher uses the local virtual environment. Keep it in the project folder. The script also regenerates the Windows ICO and Android launcher artwork from [rav.svg](shared/rav.svg).
 
+Window controls share the tab row. Drag its empty space to move the window or double-click there to maximize and restore. With [vertical tabs](docs/windows-vertical.png), the address bar moves into the top row when the window is wide enough. A split window has one set of window controls in its right pane.
+
 The tab strip supports drag to reorder and a right-click menu. Right-click a tab to pin, mute, duplicate or group it. Search group names with Ctrl+K. Groups are local to a pane and can be muted together. Use the sidebar icon for vertical tabs and the split icon for a second independent pane. Hidden panes keep their tabs open. Optional memory saving lets Qt freeze or discard eligible background pages. Right-click a start page shortcut to remove it. The pencil toggles the wallpaper or restores the default shortcuts.
 
 | Shortcut | Action |
@@ -72,6 +74,8 @@ Use **Settings** to choose a search engine, enable startup restore or clear brow
 ## Tests and contributions
 
 Run `.\.venv\Scripts\python.exe smoke.py` on Windows. It uses temporary settings, an offscreen window and a loopback web server. It writes an ignored **preview.png**. Set the environment variable **RAV_TEST_WINDOWS** to **1** to test with the native Windows backend instead. Run `.\.venv\Scripts\python.exe test_features.py` for the profile, bookmark format, extension and workspace checks.
+
+Run `.\.venv\Scripts\python.exe test_frame.py` on Windows to verify the window bounds, hit targets, maximize and restore controls, full screen and split layout with temporary settings. The test writes desktop previews to **build/frame/**.
 
 Build the debug APK and install it on a fresh disposable English-language emulator. With ANDROID_HOME set, run `python android/smoke_android.py emulator-5554` using its actual serial. The test changes the emulator's rav settings, creates a workspace and force-stops rav to verify startup restoration. Use `--port` to select a dedicated ADB server.
 
