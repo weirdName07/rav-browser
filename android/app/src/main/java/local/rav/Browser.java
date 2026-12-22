@@ -33,7 +33,12 @@ public class Browser extends Activity {
     ProgressBar progress;
     WebView current;
     JSONArray sites;
-    JSONObject bookmarks;
+    JSONObject bookmarks, engines;
+    Sessions sessions;
+    BrowserFiles files;
+    View video;
+    WebChromeClient.CustomViewCallback videoCallback;
+    final Set<WebView> desktopTabs = new HashSet<>();
 
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
@@ -88,9 +93,12 @@ public class Browser extends Activity {
         prefs = getSharedPreferences("rav", MODE_PRIVATE);
         try {
             Collections.addAll(blocked, read("blocked.txt").trim().split("\\s+"));
+            engines = new JSONObject(read("search.json"));
             sites = new JSONArray(prefs.getString("sites", read("sites.json")));
             bookmarks = new JSONObject(prefs.getString("bookmarks", "{}"));
         } catch (Exception e) { throw new IllegalStateException(e); }
+        sessions = new Sessions(this);
+        files = new BrowserFiles(this);
         root = row(true);
         root.setBackgroundColor(NIGHT);
         root.setFocusableInTouchMode(true);
@@ -160,9 +168,24 @@ public class Browser extends Activity {
             lp.width = lp.height = dp(i==3 ? 34 : 44);
             lp.setMargins(dp(8),0,dp(8),0);
         }
-        newTab();
+        if (!sessions.startup()) newTab();
+        acceptLink(getIntent());
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
             android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::systemBack);
+    }
+
+    private void acceptLink(Intent intent) {
+        if (!Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        Uri url = intent.getData();
+        if (url==null || url.getHost()==null || url.getUserInfo()!=null ||
+                !("https".equals(url.getScheme()) || "http".equals(url.getScheme()))) return;
+        if (!atHome.contains(current)) newTab();
+        navigate(url.buildUpon().scheme("https").build().toString());
+    }
+
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        acceptLink(intent);
     }
 
     EditText field(String hint) {
@@ -191,7 +214,8 @@ public class Browser extends Activity {
         String host = s.replaceFirst("(?i)^https?://","");
         if (!host.contains(" ") && (host.contains(".") || host.startsWith("localhost")))
             return "https://" + host;
-        return "https://duckduckgo.com/?q=" + Uri.encode(s);
+        String engine = prefs.getString("engine","DuckDuckGo");
+        return engines.optString(engine,"https://duckduckgo.com/?q=") + Uri.encode(s);
     }
 
     void buildHome() {
@@ -315,6 +339,10 @@ public class Browser extends Activity {
     }
 
     void newTab() {
+        select(createTab());
+    }
+
+    WebView createTab() {
         WebView w = new WebView(this);
         WebSettings settings = w.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -326,6 +354,8 @@ public class Browser extends Activity {
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w,false);
+        w.setDownloadListener((url,agent,disposition,type,length) -> files.download(w,url,disposition,type));
+        w.setOnLongClickListener(v -> linkMenu(w));
         w.setWebViewClient(new WebViewClient() {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 return !"https".equalsIgnoreCase(req.getUrl().getScheme());
@@ -344,16 +374,20 @@ public class Browser extends Activity {
                 return null;
             }
             public void onPageStarted(WebView v,String url,Bitmap icon) {
+                files.cancel(v);
                 if (v == current && !atHome.contains(v)) {
                     address.setText(url);
                     refresh();
                 }
             }
             public void doUpdateVisitedHistory(WebView v,String url,boolean reload) {
+                sessions.changed();
                 if (v == current) refresh();
             }
             public void onPageFinished(WebView v,String url) {
+                sessions.changed();
                 if (url!=null && url.startsWith("https://")) {
+                    history.remove(url);
                     history.put(url,v.getTitle()==null ? url : v.getTitle());
                     if (history.size()>500) history.remove(history.keySet().iterator().next());
                 }
@@ -361,13 +395,28 @@ public class Browser extends Activity {
             }
         });
         w.setWebChromeClient(new WebChromeClient() {
+            public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> cb,FileChooserParams params) {
+                return files.choose(view,cb,params);
+            }
+            public void onShowCustomView(View v, CustomViewCallback done) {
+                if (w!=current || atHome.contains(w) || video!=null) {
+                    done.onCustomViewHidden();
+                    return;
+                }
+                video = v;
+                videoCallback = done;
+                addContentView(video,new FrameLayout.LayoutParams(-1,-1));
+                root.setVisibility(View.INVISIBLE);
+                if (Build.VERSION.SDK_INT>=30) getWindow().getInsetsController().hide(WindowInsets.Type.systemBars());
+            }
+            public void onHideCustomView() { if (w==current) exitVideo(); }
             public void onProgressChanged(WebView v,int p) {
                 if (v==current && !atHome.contains(v)) loading(p);
             }
         });
         tabs.add(w);
         atHome.add(w);
-        select(w);
+        return w;
     }
 
     void loading(int p) {
@@ -383,7 +432,7 @@ public class Browser extends Activity {
         boolean start = atHome.contains(current);
         if (!address.hasFocus()) address.setText(url());
         count.setText(String.valueOf(tabs.size()));
-        count.setContentDescription(tabs.size()+" tabs. Hold to close tab");
+        count.setContentDescription(tabs.size()+(tabs.size()==1 ? " tab" : " tabs")+". Hold to close tab");
         bookmark.setColorFilter(bookmarks.has(url()) ? MINT : CLOUD);
         bookmark.setVisibility(url().startsWith("https://") ? View.VISIBLE : View.GONE);
         reload.setEnabled(!start);
@@ -401,12 +450,16 @@ public class Browser extends Activity {
     }
 
     void select(WebView w) {
+        exitVideo();
         endFind();
         current=w;
-        showPage();
+        String pending = sessions.take(w);
+        if (pending.isEmpty()) showPage(); else navigate(pending);
+        sessions.changed();
     }
 
     void showPage() {
+        sessions.changed();
         hideKeys();
         content.removeAllViews();
         content.addView(atHome.contains(current) ? home : current,-1,-1);
@@ -432,8 +485,12 @@ public class Browser extends Activity {
     void close(WebView w) {
         int index=tabs.indexOf(w);
         if (index<0) return;
-        if (w.getUrl()!=null && w.getUrl().startsWith("https://")) {
-            closed.push(w.getUrl());
+        String saved = sessions.url(w);
+        sessions.take(w);
+        files.cancel(w);
+        desktopTabs.remove(w);
+        if (!saved.isEmpty()) {
+            closed.push(saved);
             if (closed.size()>25) closed.removeLast();
         }
         tabs.remove(index);
@@ -444,6 +501,7 @@ public class Browser extends Activity {
             if (tabs.isEmpty()) newTab(); else select(tabs.get(Math.min(index,tabs.size()-1)));
         }
         w.destroy();
+        sessions.changed();
         refresh();
     }
 
@@ -451,12 +509,20 @@ public class Browser extends Activity {
         LinearLayout list = row(true);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list,-1,-2);
+        LinearLayout container = row(true);
+        EditText search = new EditText(this);
+        search.setHint("Search tabs");
+        search.setSingleLine();
+        search.setPadding(dp(20),dp(10),dp(20),dp(10));
+        container.addView(search,-1,-2);
+        container.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("rav   /   Tabs")
-            .setView(scroll).setPositiveButton("New tab",(d,n) -> newTab()).create();
+            .setView(container).setPositiveButton("New tab",(d,n) -> newTab()).create();
         for (WebView w: tabs) {
             LinearLayout line = row(false);
-            String title = atHome.contains(w) ? "New tab" : w.getTitle();
-            TextView name = label(title==null ? w.getUrl() : title,16,w==current ? MINT : CLOUD);
+            String title = sessions.title(w);
+            line.setTag((title+" "+sessions.url(w)).toLowerCase(Locale.ROOT));
+            TextView name = label(title,16,w==current ? MINT : CLOUD);
             name.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
             name.setPadding(dp(20),0,0,0);
             name.setOnClickListener(v -> {dialog.dismiss(); select(w);});
@@ -464,6 +530,17 @@ public class Browser extends Activity {
             button(line,R.drawable.ic_close,"Close tab",() -> {dialog.dismiss(); close(w);});
             list.addView(line,-1,-2);
         }
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
+            public void onTextChanged(CharSequence s,int start,int before,int count) {}
+            public void afterTextChanged(android.text.Editable text) {
+                String term = text.toString().toLowerCase(Locale.ROOT);
+                for (int i=0;i<list.getChildCount();i++) {
+                    View item=list.getChildAt(i);
+                    item.setVisibility(item.getTag().toString().contains(term) ? View.VISIBLE : View.GONE);
+                }
+            }
+        });
         dialog.show();
     }
 
@@ -504,10 +581,88 @@ public class Browser extends Activity {
         hideKeys();
     }
 
+    boolean linkMenu(WebView web) {
+        WebView.HitTestResult hit = web.getHitTestResult();
+        String target = hit.getExtra();
+        if ((hit.getType()!=WebView.HitTestResult.SRC_ANCHOR_TYPE &&
+             hit.getType()!=WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) ||
+             target==null || !target.startsWith("https://")) return false;
+        new AlertDialog.Builder(this).setTitle(Uri.parse(target).getHost())
+            .setItems(new String[]{"Open in new tab","Copy link","Share link"},(d,index) -> {
+                if (index==0) { newTab(); navigate(target); }
+                if (index==1) getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("rav",target));
+                if (index==2) startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT,target),"Share link"));
+            }).show();
+        return true;
+    }
+
+    void exitVideo() {
+        if (video==null) return;
+        ((ViewGroup)video.getParent()).removeView(video);
+        video=null;
+        root.setVisibility(View.VISIBLE);
+        if (Build.VERSION.SDK_INT>=30) getWindow().getInsetsController().show(WindowInsets.Type.systemBars());
+        videoCallback.onCustomViewHidden();
+        videoCallback=null;
+    }
+
+    void preferences() {
+        LinearLayout controls = row(true);
+        controls.setPadding(dp(24),dp(12),dp(24),dp(12));
+        ArrayList<String> choices = new ArrayList<>();
+        for (Iterator<String> it=engines.keys();it.hasNext();) choices.add(it.next());
+        controls.addView(label("Search engine",15,MINT),-1,-2);
+        Spinner engine = new Spinner(this);
+        engine.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,choices));
+        engine.setSelection(choices.indexOf(prefs.getString("engine","DuckDuckGo")));
+        controls.addView(engine,-1,dp(52));
+        CheckBox restore = new CheckBox(this);
+        restore.setText("Restore tabs on startup");
+        restore.setChecked(sessions.resume);
+        controls.addView(restore,-1,-2);
+        TextView detail = label("Saves URLs and titles locally. Turning this off deletes the automatic snapshot. Named workspaces stay saved.",14,CLOUD);
+        detail.setSingleLine(false);
+        detail.setGravity(Gravity.START);
+        controls.addView(detail,-1,-2);
+        Button clear = new Button(this);
+        clear.setText("Clear browsing data");
+        clear.setAllCaps(false);
+        clear.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Clear browsing data?")
+            .setMessage("Remove cookies, WebView cache, web storage and session lists? This can sign you out. Open tabs and saved links remain.")
+            .setPositiveButton("Clear",(d,n) -> {
+                CookieManager.getInstance().removeAllCookies(null);
+                WebStorage.getInstance().deleteAllData();
+                current.clearCache(true);
+                history.clear();
+                closed.clear();
+                for (WebView tab: tabs) tab.clearHistory();
+            }).setNegativeButton("Cancel",null).show());
+        controls.addView(clear,-1,-2);
+        new AlertDialog.Builder(this).setTitle("Settings").setView(controls)
+            .setPositiveButton("Save",(d,n) -> {
+                prefs.edit().putString("engine",engine.getSelectedItem().toString()).apply();
+                sessions.toggle(restore.isChecked());
+            }).setNegativeButton("Cancel",null).show();
+    }
+
+    void toggleDesktop() {
+        WebSettings s = current.getSettings();
+        if (desktopTabs.remove(current)) s.setUserAgentString(null);
+        else {
+            desktopTabs.add(current);
+            s.setUserAgentString(WebSettings.getDefaultUserAgent(this)
+                .replaceFirst("[(][^)]*[)]","(X11; Linux x86_64)").replace(" Mobile",""));
+        }
+        current.reload();
+    }
+
     void menu() {
-        String[] choices={"New tab","Reopen closed tab","Bookmarks","Session history","Find on page","Share page","Copy link","Close tab"};
+        String[] choices={"New tab","Reopen closed tab","Bookmarks","Session history","Find on page",
+            "Share page","Copy link","Close tab","Workspaces","Downloads",
+            desktopTabs.contains(current) ? "Mobile site" : "Desktop site","Print / Save PDF","Settings"};
         new AlertDialog.Builder(this).setTitle("rav").setItems(choices,(d,i) -> {
-            if (i>=4 && i<=6 && url().isEmpty()) {
+            if (((i>=4 && i<=6) || i==10 || i==11) && url().isEmpty()) {
                 Toast.makeText(this,"Open a website first",Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -532,6 +687,17 @@ public class Browser extends Activity {
                     break;
                 case 6: getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("rav",url())); break;
                 case 7: close(current); break;
+                case 8: sessions.show(); break;
+                case 9:
+                    try { startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); }
+                    catch (ActivityNotFoundException e) { Toast.makeText(this,"Open Downloads in Files",Toast.LENGTH_SHORT).show(); }
+                    break;
+                case 10: toggleDesktop(); break;
+                case 11:
+                    getSystemService(android.print.PrintManager.class).print("rav page",
+                        current.createPrintDocumentAdapter("rav page"),null);
+                    break;
+                case 12: preferences(); break;
             }
         }).show();
     }
@@ -541,7 +707,8 @@ public class Browser extends Activity {
     }
 
     void systemBack() {
-        if (findBar.isShown()) endFind();
+        if (video!=null) exitVideo();
+        else if (findBar.isShown()) endFind();
         else if (!atHome.contains(current)) goBack();
         else if (tabs.size()>1) close(current);
         else moveTaskToBack(true);
@@ -549,7 +716,20 @@ public class Browser extends Activity {
 
     public void onBackPressed() { systemBack(); }
 
+    protected void onActivityResult(int code,int status,Intent data) {
+        if (code==BrowserFiles.PICK_DOCUMENT) files.result(status,data);
+        else super.onActivityResult(code,status,data);
+    }
+
+    protected void onStop() {
+        sessions.checkpoint();
+        super.onStop();
+    }
+
     protected void onDestroy() {
+        sessions.stop();
+        exitVideo();
+        files.cancel(current);
         content.removeAllViews();
         for (WebView w:tabs) w.destroy();
         super.onDestroy();
