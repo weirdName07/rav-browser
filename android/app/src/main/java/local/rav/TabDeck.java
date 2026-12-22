@@ -228,9 +228,21 @@ final class TabDeck {
             close.setScaleType(ImageView.ScaleType.FIT_CENTER);
             close.setLayoutParams(new LinearLayout.LayoutParams(b.dp(44),b.dp(46)));
             addView(line,-1,b.dp(46));
-            preview=new FrameLayout(b);
+            preview=new FrameLayout(b) {
+                private final Path mask=new Path();
+                protected void onSizeChanged(int width,int height,int oldWidth,int oldHeight) {
+                    super.onSizeChanged(width,height,oldWidth,oldHeight);
+                    mask.rewind();
+                    mask.addRoundRect(0,0,width,height,b.dp(15),b.dp(15),Path.Direction.CW);
+                }
+                protected void dispatchDraw(Canvas canvas) {
+                    int save=canvas.save();
+                    canvas.clipPath(mask);
+                    super.dispatchDraw(canvas);
+                    canvas.restoreToCount(save);
+                }
+            };
             preview.setBackground(b.shape(0xff101927,15));
-            preview.setClipToOutline(true);
             cover=new ImageView(b);
             cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
             preview.addView(cover,-1,-1);
