@@ -2,7 +2,7 @@
 
 A personal browser built on Chromium through Qt WebEngine for Windows and System WebView for Android. The new tab artwork and icons ship with the app. No account, model, or API key is needed.
 
-See [platform coverage and known gaps](docs/coverage.md) for the features and test scope in 0.3.
+See [platform coverage and known gaps](docs/coverage.md) for the features and test scope in 0.4, including [local timing results](docs/coverage.md#performance-checks).
 
 ![rav on Windows](docs/windows.png)
 
@@ -19,6 +19,8 @@ python -m venv .venv
 Double-click **rav.cmd** for subsequent launches. To build **rav.exe** with the custom icon, run **build-icon.ps1** from PowerShell. The launcher uses the local virtual environment. Keep it in the project folder. The script also regenerates the Windows ICO and Android launcher artwork from [rav.svg](shared/rav.svg).
 
 Window controls share the tab row. Drag its empty space to move the window or double-click there to maximize and restore. With [vertical tabs](docs/windows-vertical.png), the address bar moves into the top row when the window is wide enough. A split window has one set of window controls in its right pane.
+
+Tap **Ctrl+Tab** for an immediate switch. Hold Ctrl after pressing Tab to see nearby tabs, the current title and your position. Press Ctrl+Shift+Tab to go back. Open **[tab search](docs/windows-search.png)** with Ctrl+K, move with the arrow keys and press Enter. The **[rav menu](docs/windows-menu.png)** has quick controls for layout, split view, full screen and bookmarks.
 
 The tab strip supports drag to reorder and a right-click menu. Right-click a tab to pin, mute, duplicate or group it. Search group names with Ctrl+K. Groups are local to a pane and can be muted together. Use the sidebar icon for vertical tabs and the split icon for a second independent pane. Hidden panes keep their tabs open. Optional memory saving lets Qt freeze or discard eligible background pages. Right-click a start page shortcut to remove it. The pencil toggles the wallpaper or restores the default shortcuts.
 
@@ -48,7 +50,7 @@ Enable **Keep sign-ins and site storage** in Settings and restart to use a persi
 
 ## Android
 
-<img src="docs/android.png" alt="rav on the Android emulator" width="320">
+<img src="docs/android-tabs.png" alt="Searchable Android tab previews" width="280"> <img src="docs/android-menu.png" alt="Android menu on a webpage" width="280"> <img src="docs/android-history.png" alt="Empty session history" width="280">
 
 Open **android/** in Android Studio with SDK 36 and JDK 17 or 21. Alternatively set JAVA_HOME and ANDROID_HOME and run the wrapper.
 
@@ -58,7 +60,9 @@ Open **android/** in Android Studio with SDK 36 and JDK 17 or 21. Alternatively 
 
 Install **android/app/build/outputs/apk/debug/app-debug.apk** on Android 8 or newer for testing. The existing application ID is retained for upgrades signed with the same key.
 
-Tap the tab count to switch tabs or hold it to close the current tab. The menu includes recently closed pages, bookmarks, session history, find, share and copy. Use Add on the new tab page to save a shortcut. Hold a shortcut to remove it. Tap the pencil to toggle the wallpaper.
+Swipe left or right **along the bottom toolbar** to switch tabs. Tap the count for a searchable preview grid. Switch to the [compact list](docs/android-list.png) with the top-right layout button. Tap a card to resume it or its × to close it. Hold the toolbar count to close the current tab.
+
+The menu includes recently closed pages, bookmarks, session history, and workspaces. On a webpage it also includes find, share, copy, desktop mode, and printing. Use Add on the new tab page to save a shortcut. Hold a shortcut to remove it. Tap the pencil to toggle the wallpaper.
 
 Use **Settings** to choose a search engine, enable startup restore or clear browsing data. Open **Workspaces** to save a set of tabs, then select a saved name to append or delete it. Android downloads use the system download manager and send no WebView cookies. Direct HTTPS files work best. Android 8 and 9 save into app-specific Downloads. Long-press HTTPS links for open, copy or share actions.
 
@@ -67,6 +71,7 @@ Use **Settings** to choose a search engine, enable startup restore or clear brow
 - Bookmarks, shortcuts, named workspaces and appearance settings persist locally without additional app encryption. Automatic snapshots are opt-in. Saved titles and URLs may include sensitive query parameters. Turning off startup restore removes its snapshot and leaves named workspaces alone.
 - Snapshots restore web addresses, not form text, scroll position or back stacks. Active pages reload and background addresses wait for selection. Opening a named workspace adds tabs to the current window.
 - The default desktop profile is off the record. Explicit downloads remain on disk. Android WebView can retain site data and cookies between launches. Clear the app's storage in Android settings to erase them along with saved preferences.
+- Android keeps up to 18 small page previews in memory. Closing a tab or clearing browsing data drops its preview. After a restart, a restored background tab shows a placeholder until you visit it.
 - Each client keeps up to 500 distinct history entries in memory. Clearing the list also clears the recently closed list. The separate Android data-clearing action also clears open tabs’ back stacks.
 - Submitted queries go to your chosen search provider, initially DuckDuckGo. Desktop accepts explicit HTTP addresses. Android uses HTTPS and disables third-party cookies. The small [domain list](shared/blocked.txt) only blocks selected hosts. Rebuild the APK after changing shared assets.
 - This is an experimental browser. Keep Qt WebEngine and Android System WebView updated. Avoid sensitive accounts while testing. Cross-device sync, full extension compatibility and browser parity remain open.
@@ -76,6 +81,8 @@ Use **Settings** to choose a search engine, enable startup restore or clear brow
 Run `.\.venv\Scripts\python.exe smoke.py` on Windows. It uses temporary settings, an offscreen window and a loopback web server. It writes an ignored **preview.png**. Set the environment variable **RAV_TEST_WINDOWS** to **1** to test with the native Windows backend instead. Run `.\.venv\Scripts\python.exe test_features.py` for the profile, bookmark format, extension and workspace checks.
 
 Run `.\.venv\Scripts\python.exe test_frame.py` on Windows to verify the window bounds, hit targets, maximize and restore controls, full screen and split layout with temporary settings. The test writes desktop previews to **build/frame/**.
+
+Run `.\.venv\Scripts\python.exe test_fluid.py` for keyboard navigation, sidebar updates, menu and panel tests. Run `.\.venv\Scripts\python.exe bench_tabs.py` for a local desktop timing sample. Both use temporary settings.
 
 Build the debug APK and install it on a fresh disposable English-language emulator. With ANDROID_HOME set, run `python android/smoke_android.py emulator-5554` using its actual serial. The test changes the emulator's rav settings, creates a workspace and force-stops rav to verify startup restoration. Use `--port` to select a dedicated ADB server.
 
